@@ -313,7 +313,7 @@ fun Main() {
         <div class="builder-layout">
           <div class="builder-controls">
             <fieldset>
-              <legend data-i18n="builder.step1">Choose a preset</legend>
+              <legend class="preset-legend"><span data-i18n="builder.step1">Choose a preset</span><span class="custom-pill" id="customPresetPill" hidden data-i18n="preset.custom">Custom</span></legend>
               <div class="preset-grid" id="presetButtons">
                 <label class="preset-card">
                   <input type="radio" name="preset" value="starter" checked>
@@ -358,8 +358,13 @@ fun Main() {
                 <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-terminal"></use></svg><span data-i18n="builder.cmdTitle">Check &amp; run</span></span>
                 <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
               </div>
-              <pre class="code-body" id="checkCmdOutput"><code>lin check --deny-warnings .
+              <pre class="code-body" id="checkCmdOutput" tabindex="0"><code>arbor new hello-app --preset starter --ui html --db lindb
+lin check --deny-warnings .
 lin run .</code></pre>
+            </div>
+            <div class="purity-banner is-pure" id="purityBanner" role="status" aria-live="polite">
+              <span class="purity-dot" aria-hidden="true"></span>
+              <span id="purityText">100% Pure Lin · 0 FFI · ~4.3 MiB single binary</span>
             </div>
             <p class="summary-note" data-i18n="builder.sub">In an existing project, replace the Arbor entry under [dependencies]. Run the commands from your project root.</p>
             <details class="summary-card" open>

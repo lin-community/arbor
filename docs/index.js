@@ -47,7 +47,7 @@
       "ports.ws": "Two-way messages",
       "ports.ws.note": "The HTTP connection upgrades on /live. This public demo echoes text frames.",
       "ports.sse": "Server-sent events",
-      "ports.sse.note": "Send a status event with ID 1. The browser can reconnect after 3 seconds.",
+      "ports.sse.note": "StreamSsePublic builds CR/LF-safe SSE frames with Cache-Control: no-cache and heartbeats for AI and live feeds.",
       "ports.mcp": "Tools for AI clients",
       "ports.mcp.note": "The starter preset includes dep_mcp. Pass a configured MCP server and grant callers the mcp:invoke policy.",
       "showcase.title": "Arbor in code",
@@ -59,15 +59,20 @@
       "tab.installdocs": "Setup & docs",
       "tab.guardrails": "Static checks",
       "builder.title": "Configure Arbor",
-      "builder.step1": "Choose a preset",
-      "builder.step2": "Optional features",
-      "builder.addLego": "Add all 7 adapters",
-      "builder.removeLego": "Remove added adapters",
-      "builder.includes": "All 7 included",
+      "builder.step1": "Choose a preset (editable starting point)",
+      "builder.step2": "Customize features",
+      "builder.addLego": "+ Add all 7 LEGO adapters",
+      "builder.removeLego": "− Remove 7 LEGO adapters",
       "builder.reset": "Reset",
-      "builder.cmdTitle": "Check & run",
-      "builder.sub": "In an existing project, replace the Arbor entry under [dependencies]. Run the commands from your project root.",
-      "builder.locked": "Enabled by the preset or another feature",
+      "builder.cmdTitle": "Scaffold, check & run",
+      "builder.sub": "Start from any preset and freely toggle individual features on or off. Paste the lin.toml line under [dependencies] in your project.",
+      "builder.fromPreset": "Included by active preset — click to toggle off",
+      "builder.customHint": "Click to toggle",
+      "builder.ffiNote": "Uses native FFI binding",
+      "builder.pureStatus": "100% Pure Lin · 0 FFI · ~4.3 MiB single binary",
+      "builder.ffiStatus": "Includes native FFI ({deps})",
+      "builder.removedDeps": "Also removed {deps} (depends on {feat})",
+      "preset.custom": "Custom",
       "preset.tag.default": "Default",
       "preset.tag.full": "Full stack",
       "preset.tag.gov": "Compliance",
@@ -75,10 +80,11 @@
       "preset.starter": "HTTP, WebSocket, SSE, MCP, databases, views and auth.",
       "preset.pro": "Starter with adapters, jobs, AI, storage and tracing.",
       "preset.minimal": "Core framework with Arbor’s optional features off.",
-      "grp.lego": "HTTP & community adapters",
-      "grp.infra": "Infrastructure & AI",
-      "grp.compliance": "Compliance & transport security",
-      "grp.core": "Data, views & authentication",
+      "grp.transport": "1 · Transport & Protocols",
+      "grp.data": "2 · Data & Storage",
+      "grp.views": "3 · Views & API",
+      "grp.ops": "4 · Auth, Business & Ops",
+      "grp.ai": "5 · AI & Compliance",
       "summary.count": "Enabled features ({n})",
       "bench.title": "HTTP performance",
       "bench.tab.p1": "Keep-alive",
@@ -164,7 +170,7 @@
       "ports.ws": "双向消息",
       "ports.ws.note": "客户端在 /live 发起连接升级。这个公开示例会原样发回收到的文本帧。",
       "ports.sse": "服务端推送事件",
-      "ports.sse.note": "这里返回一条编号为 1 的状态事件，并将浏览器的重连间隔设为 3 秒。",
+      "ports.sse.note": "StreamSsePublic 自动设置 Cache-Control: no-cache 与安全头，适合 AI 流式输出与实时推送。",
       "ports.mcp": "向 AI 客户端提供工具",
       "ports.mcp.note": "starter 已包含 dep_mcp。传入已注册工具的 MCP 服务，调用者需具备 mcp:invoke 权限。",
       "showcase.title": "代码示例",
@@ -176,15 +182,20 @@
       "tab.installdocs": "安装与文档",
       "tab.guardrails": "静态检查",
       "builder.title": "配置项目特性",
-      "builder.step1": "选择预设",
-      "builder.step2": "可选特性",
-      "builder.addLego": "启用全部 7 个适配器",
-      "builder.removeLego": "移除额外适配器",
-      "builder.includes": "已包含全部 7 个适配器",
+      "builder.step1": "选择起点预设（可自由增删）",
+      "builder.step2": "按需勾选或取消特性",
+      "builder.addLego": "+ 一键启用 7 个乐高适配器",
+      "builder.removeLego": "− 移除 7 个乐高适配器",
       "builder.reset": "恢复默认",
-      "builder.cmdTitle": "检查并运行",
-      "builder.sub": "如果项目已添加 Arbor，用上面的 arbor 行替换 [dependencies] 中的原条目。命令在项目根目录执行。",
-      "builder.locked": "由预设或其他特性启用",
+      "builder.cmdTitle": "创建、检查并运行",
+      "builder.sub": "以任意预设为起点，随时点击取消不需要的驱动或特性，实时生成纯净的 lin.toml 依赖配置。",
+      "builder.fromPreset": "当前预设默认包含 · 点击可取消勾选",
+      "builder.customHint": "点击切换开关",
+      "builder.ffiNote": "包含原生 FFI 绑定",
+      "builder.pureStatus": "100% 纯 Lin · 0 FFI · ~4.3 MiB 原生单二进制",
+      "builder.ffiStatus": "包含原生 FFI 依赖（{deps}）",
+      "builder.removedDeps": "已同步取消 {deps}（依赖 {feat}）",
+      "preset.custom": "自定义",
       "preset.tag.default": "默认",
       "preset.tag.full": "全栈",
       "preset.tag.gov": "合规",
@@ -192,10 +203,11 @@
       "preset.starter": "HTTP、WebSocket、SSE、MCP、数据库、视图和鉴权。",
       "preset.pro": "扩展 starter，加入社区适配器、后台任务、AI 和可观测性。",
       "preset.minimal": "只保留框架核心，关闭 Arbor 的可选特性。",
-      "grp.lego": "HTTP 与社区适配器",
-      "grp.infra": "基础设施与 AI",
-      "grp.compliance": "安全与合规",
-      "grp.core": "数据、视图与认证",
+      "grp.transport": "① 传输与协议",
+      "grp.data": "② 数据与存储",
+      "grp.views": "③ 视图与接口",
+      "grp.ops": "④ 认证、业务与运维",
+      "grp.ai": "⑤ AI 与安全合规",
       "summary.count": "已启用的可选特性（{n}）",
       "bench.title": "HTTP 性能基准",
       "bench.tab.p1": "长连接",
@@ -251,49 +263,52 @@
     "mlps3": ["auth-basic", "audit", "s3"]
   };
 
+  const FFI_FEATURES = new Set(["db-sqlite", "ai-llama", "ai-onnx"]);
+
   const FEATURE_GROUPS = [
-    ["grp.lego", ["smart-http", ...INCLUDES.lego]],
-    ["grp.core", ["db-lindb", "db-postgres", "db-mysql", "db-sqlite", "orm", "views-html", "views-loom", "ui-api", "openapi", "auth-basic", "audit"]],
-    ["grp.infra", ["redis", "s3", "otel", "ck", "jobs", "ws", "smtp", "micro", "ai", "mcp", "kb", "ai-llama", "ai-onnx"]],
-    ["grp.compliance", ["mlps3", "gm-tlcp", "pqc-hybrid"]]
+    ["grp.transport", ["smart-http", "ws", "mcp"]],
+    ["grp.data", ["db-lindb", "db-postgres", "db-mysql", "db-sqlite", "orm", "redis", "s3", "ck"]],
+    ["grp.views", ["views-html", "views-loom", "ui-api", "openapi"]],
+    ["grp.ops", ["auth-basic", "authz", "audit", "validator", "captcha", "webhook", "queue", "jobs", "i18n", "report", "smtp", "otel", "micro"]],
+    ["grp.ai", ["ai", "kb", "ai-llama", "ai-onnx", "mlps3", "gm-tlcp", "pqc-hybrid"]]
   ];
 
   const CAPABILITIES = {
-    "smart-http": { en: "HTTP/1.1", zh: "HTTP/1.1" },
-    "validator": { en: "Request validation", zh: "请求校验" },
-    "captcha": { en: "Captcha", zh: "验证码" },
-    "authz": { en: "Access policies", zh: "访问控制" },
-    "webhook": { en: "Webhooks", zh: "Webhook" },
-    "queue": { en: "Job queue", zh: "任务队列" },
-    "i18n": { en: "Language negotiation", zh: "语言协商" },
-    "report": { en: "Reports", zh: "报表导出" },
+    "smart-http": { en: "HTTP/1.1 Engine", zh: "HTTP 引擎" },
+    "ws": { en: "WebSocket", zh: "WebSocket" },
+    "mcp": { en: "MCP Server", zh: "MCP 协议" },
     "db-lindb": { en: "LinDB", zh: "LinDB" },
     "db-postgres": { en: "PostgreSQL", zh: "PostgreSQL" },
     "db-mysql": { en: "MySQL", zh: "MySQL" },
     "db-sqlite": { en: "SQLite", zh: "SQLite" },
     "orm": { en: "ORM", zh: "ORM" },
-    "views-html": { en: "HTML", zh: "HTML 视图" },
-    "views-loom": { en: "Loom", zh: "Loom 视图" },
-    "ui-api": { en: "API mode", zh: "API 模式" },
-    "openapi": { en: "OpenAPI 3.1", zh: "OpenAPI 3.1" },
-    "auth-basic": { en: "Authentication", zh: "基础认证" },
-    "audit": { en: "Audit log", zh: "审计日志" },
     "redis": { en: "Redis", zh: "Redis" },
-    "s3": { en: "S3 storage", zh: "S3 存储" },
-    "otel": { en: "OpenTelemetry", zh: "OpenTelemetry" },
+    "s3": { en: "S3 Storage", zh: "S3 存储" },
     "ck": { en: "ClickHouse", zh: "ClickHouse" },
-    "jobs": { en: "Scheduled jobs", zh: "定时任务" },
-    "ws": { en: "WebSocket", zh: "WebSocket" },
-    "smtp": { en: "Email", zh: "邮件" },
+    "views-html": { en: "HTML Views", zh: "HTML 视图" },
+    "views-loom": { en: "Loom Views", zh: "Loom 视图" },
+    "ui-api": { en: "API Mode", zh: "纯 API 模式" },
+    "openapi": { en: "OpenAPI 3.1", zh: "OpenAPI 3.1" },
+    "auth-basic": { en: "Auth Basic", zh: "基础认证" },
+    "authz": { en: "RBAC/ABAC", zh: "访问控制" },
+    "audit": { en: "Audit Chain", zh: "审计链" },
+    "validator": { en: "Validation", zh: "请求校验" },
+    "captcha": { en: "Captcha", zh: "验证码" },
+    "webhook": { en: "Webhooks", zh: "Webhook" },
+    "queue": { en: "Job Queue", zh: "任务队列" },
+    "jobs": { en: "Cron Jobs", zh: "定时任务" },
+    "i18n": { en: "i18n Locale", zh: "多语言" },
+    "report": { en: "BI Reports", zh: "报表导出" },
+    "smtp": { en: "SMTP Mail", zh: "邮件发送" },
+    "otel": { en: "OpenTelemetry", zh: "链路追踪" },
     "micro": { en: "Microservices", zh: "微服务" },
-    "ai": { en: "LLM client", zh: "大模型客户端" },
-    "mcp": { en: "MCP", zh: "MCP" },
-    "kb": { en: "Knowledge base", zh: "知识库" },
+    "ai": { en: "LLM Client", zh: "大模型" },
+    "kb": { en: "Knowledge Base", zh: "知识库" },
     "ai-llama": { en: "llama.cpp", zh: "llama.cpp" },
-    "ai-onnx": { en: "ONNX Runtime", zh: "ONNX Runtime" },
-    "mlps3": { en: "MLPS level 3", zh: "等保三级" },
+    "ai-onnx": { en: "ONNX Runtime", zh: "ONNX 推理" },
+    "mlps3": { en: "MLPS3", zh: "等保三级" },
     "gm-tlcp": { en: "SM2 TLCP", zh: "国密 TLCP" },
-    "pqc-hybrid": { en: "Hybrid TLS", zh: "混合 TLS" }
+    "pqc-hybrid": { en: "PQC TLS 1.3", zh: "抗量子 TLS" }
   };
 
   const PROTOCOLS = {
@@ -325,16 +340,11 @@ fun MountLive(app: arbor.ArborApp) -> Unit ! arbor.ArborError {
       code: `import arbor
 
 fun MountEvents(app: arbor.ArborApp) -> Unit ! arbor.ArborError {
-    app.GetPublic("/events", "Status feed") { _, _ =>
-        let frame = try arbor.FormatSseFrame(
-            "status", "1", "ready", 3000,
-        )
-        .Ok(arbor.ArborResponse{
-            status: 200
-            contentType: "text/event-stream"
-            headers: arbor.DefaultSecurityHeaders("", false)
-            body: frame
-        })
+    app.StreamSsePublic("/events", "Status feed") { _ctx, sse =>
+        try sse.SendWithRetry("status", "1", "ready", 3000)
+        try sse.SendJson("delta", #"{"token":"Lin"}"#)
+        sse.Heartbeat()
+        .Ok(.())
     }
 }`
     },
@@ -731,7 +741,7 @@ arbor db check-rolling .
 
   const CLI_COMMANDS = [
     {
-      cmd: "arbor new my-app --preset starter --ui html --db lindb\ncd my-app",
+      cmd: "arbor new hello-app --preset starter --ui html --db lindb\ncd hello-app",
       en: { title: "Create an application", desc: "Choose a preset, UI mode and database driver. Run the remaining commands in the new project." },
       zh: { title: "创建应用", desc: "指定预设、前端模式和数据库驱动。后续命令在新项目中运行。" }
     },
@@ -869,12 +879,117 @@ arbor db check-rolling .
   let lang = root.lang === "zh-CN" ? "zh" : "en";
   const byId = (id) => document.getElementById(id);
   const t = (key) => I18N[lang][key];
-  const extras = new Set();
+  const ALL_LEAF_FEATURES = FEATURE_GROUPS.flatMap(([, items]) => items);
   const chips = new Map();
+  let activePreset = "starter";
+  let selected = new Set();
   let example = "controller";
   let protocol = "http";
   let metric = "p1";
   let toastTimer;
+
+  function expandLeaves(features) {
+    const raw = new Set(features);
+    for (const name of raw) {
+      for (const dep of INCLUDES[name] || []) raw.add(dep);
+    }
+    const leaves = new Set();
+    for (const name of raw) {
+      if (CAPABILITIES[name]) leaves.add(name);
+    }
+    return leaves;
+  }
+
+  const PRESET_LEAVES = {
+    starter: expandLeaves(["starter"]),
+    pro: expandLeaves(["pro"]),
+    "gov-pqc": expandLeaves(["gov-pqc"]),
+    minimal: new Set()
+  };
+
+  function setsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    for (const item of a) if (!b.has(item)) return false;
+    return true;
+  }
+
+  function isSuperset(set, sub) {
+    for (const item of sub) if (!set.has(item)) return false;
+    return true;
+  }
+
+  function setPreset(name) {
+    activePreset = name;
+    selected = new Set(PRESET_LEAVES[name]);
+    for (const input of document.querySelectorAll("input[name=preset]")) {
+      input.checked = input.value === name;
+    }
+    renderBuilder();
+  }
+
+  function syncPresetState() {
+    for (const p of ["minimal", "starter", "gov-pqc", "pro"]) {
+      if (setsEqual(selected, PRESET_LEAVES[p])) {
+        activePreset = p;
+        for (const input of document.querySelectorAll("input[name=preset]")) {
+          input.checked = input.value === p;
+        }
+        return;
+      }
+    }
+    if (activePreset && activePreset !== "minimal" && isSuperset(selected, PRESET_LEAVES[activePreset])) {
+      for (const input of document.querySelectorAll("input[name=preset]")) {
+        input.checked = input.value === activePreset;
+      }
+      return;
+    }
+    activePreset = null;
+    for (const input of document.querySelectorAll("input[name=preset]")) {
+      input.checked = false;
+    }
+  }
+
+  function toastText(message) {
+    const el = byId("toast");
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+  }
+
+  function toast(key) {
+    toastText(t(key));
+  }
+
+  function toggleFeature(feature) {
+    if (selected.has(feature)) {
+      selected.delete(feature);
+      const removed = [];
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const cand of Array.from(selected)) {
+          const deps = expandLeaves([cand]);
+          deps.delete(cand);
+          for (const dep of deps) {
+            if (!selected.has(dep)) {
+              selected.delete(cand);
+              removed.push(cand);
+              changed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (removed.length > 0) {
+        toastText(t("builder.removedDeps").replace("{deps}", removed.join(", ")).replace("{feat}", feature));
+      }
+    } else {
+      for (const leaf of expandLeaves([feature])) selected.add(leaf);
+    }
+    syncPresetState();
+    renderBuilder();
+  }
 
   function savePreference(key, value) {
     try { localStorage.setItem(arborPreferenceKeys[key], value); } catch {}
@@ -884,14 +999,6 @@ arbor db check-rolling .
       url.searchParams.set(key, value);
       history.replaceState(null, "", url);
     }
-  }
-
-  function toast(key) {
-    const el = byId("toast");
-    el.textContent = t(key);
-    el.classList.add("show");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
   }
 
   async function copyText(text, btn) {
@@ -941,12 +1048,19 @@ arbor db check-rolling .
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "feat-chip";
-        btn.textContent = feature;
-        btn.addEventListener("click", () => {
-          if (extras.has(feature)) extras.delete(feature);
-          else extras.add(feature);
-          renderBuilder();
-        });
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "chip-label";
+        const keySpan = document.createElement("span");
+        keySpan.className = "chip-key";
+        keySpan.textContent = feature;
+        btn.append(labelSpan, keySpan);
+        if (FFI_FEATURES.has(feature)) {
+          const badge = document.createElement("span");
+          badge.className = "ffi-badge";
+          badge.textContent = "FFI";
+          btn.append(badge);
+        }
+        btn.addEventListener("click", () => toggleFeature(feature));
         chips.set(feature, btn);
         row.append(btn);
       }
@@ -955,47 +1069,103 @@ arbor db check-rolling .
     }
   }
 
-  function expand(features) {
-    const set = new Set(features);
-    // Set iteration visits each feature once, including newly added dependencies.
-    for (const name of set) {
-      for (const dep of INCLUDES[name] || []) set.add(dep);
+  function compressFeatures(leafSet) {
+    const rem = new Set(leafSet);
+    const out = [];
+    for (const p of ["pro", "gov-pqc", "starter"]) {
+      if (isSuperset(rem, PRESET_LEAVES[p])) {
+        out.push(p);
+        for (const f of PRESET_LEAVES[p]) rem.delete(f);
+        break;
+      }
     }
-    return set;
+    if (INCLUDES.lego.every(f => rem.has(f))) {
+      out.push("lego");
+      for (const f of INCLUDES.lego) rem.delete(f);
+    }
+    // Omit features already implied by another remaining feature (e.g. queue implied by jobs).
+    const implied = new Set();
+    for (const f of rem) {
+      for (const dep of expandLeaves([f])) {
+        if (dep !== f) implied.add(dep);
+      }
+    }
+    for (const f of ALL_LEAF_FEATURES) {
+      if (rem.has(f) && !implied.has(f)) out.push(f);
+    }
+    return out;
   }
 
   function renderBuilder() {
-    const preset = document.querySelector("input[name=preset]:checked").value;
-    const defaults = preset === "minimal" ? [] : [preset];
-    const included = expand(defaults);
-    const enabled = expand([...defaults, ...extras]);
-    const inherited = expand([...included, ...Array.from(extras).flatMap(name => INCLUDES[name] || [])]);
-    const picks = [];
-    const names = [];
+    const presetLeaves = activePreset ? PRESET_LEAVES[activePreset] : new Set();
+    const isCustom = activePreset === null;
+    const customPill = byId("customPresetPill");
+    if (customPill) customPill.hidden = !isCustom;
 
+    const names = [];
     for (const [name, btn] of chips) {
       const label = CAPABILITIES[name][lang];
-      const active = enabled.has(name);
-      btn.disabled = inherited.has(name);
+      const active = selected.has(name);
+      const fromPreset = active && presetLeaves.has(name);
+      btn.disabled = false;
       btn.setAttribute("aria-pressed", String(active));
-      btn.title = btn.disabled ? label + " · " + t("builder.locked") : label;
-      if (!active) continue;
-      names.push(label);
-      if (!btn.disabled) picks.push(name);
+      if (fromPreset) btn.dataset.fromPreset = "true";
+      else delete btn.dataset.fromPreset;
+      const labelEl = btn.querySelector(".chip-label");
+      const keyEl = btn.querySelector(".chip-key");
+      labelEl.textContent = label;
+      const showKey = label.toLowerCase() !== name.toLowerCase();
+      keyEl.hidden = !showKey;
+      const tipParts = [label + " (" + name + ")"];
+      if (FFI_FEATURES.has(name)) tipParts.push(t("builder.ffiNote"));
+      tipParts.push(fromPreset ? t("builder.fromPreset") : t("builder.customHint"));
+      btn.title = tipParts.join(" · ");
+      if (active) names.push(label);
     }
 
-    const legoIncluded = included.has("lego");
-    const allAdapters = INCLUDES.lego.every(name => enabled.has(name));
+    const allLegoOn = INCLUDES.lego.every(name => selected.has(name));
     const toggle = byId("toggleLegoBtn");
-    toggle.disabled = legoIncluded;
-    toggle.textContent = t(legoIncluded ? "builder.includes" : allAdapters ? "builder.removeLego" : "builder.addLego");
-    const filters = [...defaults];
-    if (!legoIncluded && allAdapters) filters.push("lego");
-    filters.push(...picks.filter(name => !allAdapters || !INCLUDES.lego.includes(name)));
+    toggle.disabled = false;
+    toggle.textContent = t(allLegoOn ? "builder.removeLego" : "builder.addLego");
 
-    const list = filters.map(name => `"${name}"`).join(", ");
-    const toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = "0.4.1", features = [${list}] }`;
+    const isDefaultStarter = setsEqual(selected, PRESET_LEAVES.starter);
+    const filters = compressFeatures(selected);
+    let toml;
+    if (isDefaultStarter) {
+      toml = `[dependencies]\n# default = ["starter"]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.1" }`;
+    } else {
+      const list = filters.map(name => `"${name}"`).join(", ");
+      toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.1", features = [${list}] }`;
+    }
     byId("tomlOutput").querySelector("code").innerHTML = highlightToml(toml);
+
+    // Dynamic scaffold + check + run commands
+    const scaffoldPreset = activePreset || (selected.size === 0 ? "minimal" : "starter");
+    const uiMode = (selected.has("ui-api") || (!selected.has("views-html") && !selected.has("views-loom"))) ? "api" : "html";
+    const dbChoice = selected.has("db-lindb") ? "lindb"
+      : selected.has("db-postgres") ? "postgres"
+      : selected.has("db-mysql") ? "mysql"
+      : selected.has("db-sqlite") ? "sqlite"
+      : null;
+    const newCmd = `arbor new hello-app --preset ${scaffoldPreset} --ui ${uiMode}` + (dbChoice ? ` --db ${dbChoice}` : "");
+    const featFlag = isDefaultStarter ? ""
+      : filters.length === 0 ? ` --features ""`
+      : ` --features ${filters.join(",")}`;
+    const cmdText = `${newCmd}\nlin check --deny-warnings${featFlag} .\nlin run${featFlag} .`;
+    byId("checkCmdOutput").querySelector("code").innerHTML = highlightSh(cmdText);
+
+    // Live Pure Lin vs FFI status pill
+    const activeFfi = Array.from(FFI_FEATURES).filter(f => selected.has(f));
+    const banner = byId("purityBanner");
+    const bannerText = byId("purityText");
+    if (banner && bannerText) {
+      banner.classList.toggle("is-pure", activeFfi.length === 0);
+      banner.classList.toggle("is-ffi", activeFfi.length > 0);
+      bannerText.textContent = activeFfi.length === 0
+        ? t("builder.pureStatus")
+        : t("builder.ffiStatus").replace("{deps}", activeFfi.join(" / "));
+    }
+
     byId("summaryCount").textContent = t("summary.count").replace("{n}", names.length);
     byId("summaryPills").replaceChildren(...names.map(name => {
       const tag = document.createElement("span");
@@ -1198,28 +1368,29 @@ arbor db check-rolling .
   window.addEventListener("scroll", updateNav, { passive: true });
   window.addEventListener("resize", updateNav);
 
-  byId("presetButtons").addEventListener("change", () => {
-    extras.clear();
-    renderBuilder();
+  byId("presetButtons").addEventListener("change", (event) => {
+    const input = event.target;
+    if (input && input.name === "preset") setPreset(input.value);
   });
   byId("toggleLegoBtn").addEventListener("click", () => {
-    const remove = INCLUDES.lego.every(name => chips.get(name).getAttribute("aria-pressed") === "true");
+    const remove = INCLUDES.lego.every(name => selected.has(name));
     for (const name of INCLUDES.lego) {
-      if (remove) extras.delete(name);
-      else extras.add(name);
+      if (remove) selected.delete(name);
+      else selected.add(name);
     }
+    if (remove && !selected.has("queue")) selected.delete("jobs");
+    syncPresetState();
     renderBuilder();
   });
   byId("resetBuilderBtn").addEventListener("click", () => {
-    document.querySelector('input[value="starter"]').checked = true;
-    extras.clear();
-    renderBuilder();
+    setPreset("starter");
   });
 
   for (const code of document.querySelectorAll(".command-block code, #checkCmdOutput code, #helloCode code")) {
     code.innerHTML = highlightCode(code.textContent, code.closest("#helloCode") ? "lin" : "sh");
   }
   buildChips();
+  selected = new Set(PRESET_LEAVES.starter);
   applyLanguage();
   updateNav();
 })();
