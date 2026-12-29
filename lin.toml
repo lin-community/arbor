@@ -1,6 +1,6 @@
 [package]
 name = "arbor"
-version = "0.4.1"
+version = "0.4.2"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Full-stack web framework rooted in Lin (companion to grove): Single-Port 4-in-1 (HTTP+WS+SSE+MCP), compile-time zero-reflection @Attribute + std.gen, std.hot Ed25519 signed live-reload, @Embed SPA & rolling migrations, vertical slices, and opt-in MLPS3/GM-TLCP/PQC compliance."
@@ -50,11 +50,11 @@ smtp = ["dep_smtp"]
 report = ["dep_xlsx", "dep_pdf_gen", "dep_chart", "dep_report"]
 micro = ["dep_grpc", "dep_nacos", "dep_etcd", "smart_socket"]
 mlps3 = ["auth-basic", "audit", "dep_auth_extra", "dep_webauthn", "dep_cbor", "s3"]
-gm-tlcp = ["dep_gm", "dep_tlcp"]
-pqc-hybrid = ["dep_tls", "dep_pqc"]
+gm-tlcp = ["dep_gm", "dep_tlcp", "dep_smart_http/with-tlcp"]
+pqc-hybrid = ["dep_tls", "dep_pqc", "dep_smart_http/with-tls"]
 
 [dependencies]
-grove = { pkg = "lin-community/grove", version = ">=0.7.0", features = ["web", "config", "datetime", "schema"] }
+grove = { pkg = "lin-community/grove", version = ">=0.8.2", features = ["web", "config", "datetime", "schema"] }
 db = { pkg = "lin-community/db", version = ">=0.2.0" }
 sql_builder = { pkg = "lin-community/sql-builder", version = ">=0.1.2" }
 migrate = { pkg = "lin-community/migrate", version = ">=0.1.0" }
@@ -82,7 +82,7 @@ dep_s3 = { pkg = "lin-community/s3", version = ">=0.3.1", optional = true }
 dep_otel = { pkg = "lin-community/otel", version = ">=0.2.1", optional = true }
 dep_clickhouse = { pkg = "lin-community/clickhouse", version = ">=0.1.4", optional = true }
 dep_cron = { pkg = "lin-community/cron", version = ">=0.1.2", optional = true }
-dep_mcp = { pkg = "lin-community/mcp", version = ">=0.1.3", optional = true }
+dep_mcp = { pkg = "lin-community/mcp", version = ">=0.1.5", optional = true }
 dep_vec_index = { pkg = "lin-community/vec-index", version = ">=0.2.5", optional = true }
 dep_tiktoken = { pkg = "lin-community/tiktoken", version = ">=0.1.3", optional = true }
 dep_markdown = { pkg = "lin-community/markdown", version = ">=0.1.7", optional = true }
@@ -98,7 +98,7 @@ dep_smtp = { pkg = "lin-community/smtp", version = ">=0.1.2", optional = true }
 dep_grpc = { pkg = "lin-community/grpc", version = ">=0.2.3", optional = true }
 dep_nacos = { pkg = "lin-community/nacos", version = ">=0.1.3", optional = true }
 dep_etcd = { pkg = "lin-community/etcd", version = ">=0.1.3", optional = true }
-smart_socket = { pkg = "lin-community/smart-socket", version = ">=0.2.5", optional = true }
+smart_socket = { pkg = "lin-community/smart-socket", version = ">=0.2.6", optional = true }
 dep_auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.2.2", optional = true }
 dep_webauthn = { pkg = "lin-community/webauthn", version = ">=0.2.2", optional = true }
 dep_cbor = { pkg = "lin-community/cbor", version = ">=0.1.2", optional = true }
@@ -106,7 +106,7 @@ dep_gm = { pkg = "lin-community/gm", version = ">=0.3.3", optional = true }
 dep_tlcp = { pkg = "lin-community/tlcp", version = ">=0.1.5", optional = true }
 dep_tls = { pkg = "lin-community/tls", version = ">=0.5.2", optional = true }
 dep_pqc = { pkg = "lin-community/pqc", version = ">=0.2.1", optional = true }
-dep_smart_http = { pkg = "lin-community/smart-http", version = "^0.1.3", optional = true }
+dep_smart_http = { pkg = "lin-community/smart-http", version = "^0.2.0", optional = true }
 dep_validator = { pkg = "lin-community/validator", version = "^0.1.0", optional = true }
 dep_captcha = { pkg = "lin-community/captcha", version = "^0.1.0", optional = true }
 dep_authz = { pkg = "lin-community/authz", version = "^0.1.0", optional = true }

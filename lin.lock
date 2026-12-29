@@ -242,9 +242,9 @@ deps = ["tls"]
 name = "dep_lindb"
 git = "https://github.com/lin-community/lindb.git"
 requested = "version:>=0.1.0"
-rev = "8f2fb9744f04a918299acb22fc04627ae15ca3b9"
+rev = "220af1e1c04ef6c42bbdd679af2765d9feda37f2"
 pkg = "lin-community/lindb"
-version = "0.3.1"
+version = "0.3.3"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["otel", "prometheus", "smart_socket", "storage_eng", "tls"]
 
@@ -262,9 +262,9 @@ deps = ["tls"]
 name = "dep_loom_ui"
 git = "https://github.com/lin-community/loom-ui.git"
 requested = "version:>=0.1.0"
-rev = "4ad8abfd9ae7bad4924d7e3f865fb16b5d0ce6dd"
+rev = "f83641e1e33eff9a6fe1201f483dd23ea8199da1"
 pkg = "lin-community/loom-ui"
-version = "0.1.0"
+version = "0.1.1"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -279,10 +279,10 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "dep_mcp"
 git = "https://github.com/lin-community/mcp.git"
-requested = "version:>=0.1.3"
-rev = "0a6ea16382ecd5d2ddf8150f9bbc7526e5a96943"
+requested = "version:>=0.1.5"
+rev = "cc48ba7cd14e086f0a9429db01aca075bd2465ed"
 pkg = "lin-community/mcp"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["json_schema", "smart_http"]
 
@@ -290,9 +290,9 @@ deps = ["json_schema", "smart_http"]
 name = "dep_mysql"
 git = "https://github.com/lin-community/mysql.git"
 requested = "version:>=0.3.0"
-rev = "2969b42536e597554405b3dee935196a551cbbc0"
+rev = "99420a3def3e89cf0d52ead9615560730628ef43"
 pkg = "lin-community/mysql"
-version = "0.3.2"
+version = "0.3.3"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["db", "smart_socket", "tls"]
 
@@ -359,9 +359,9 @@ deps = ["font", "gzip"]
 name = "dep_postgres"
 git = "https://github.com/lin-community/postgres.git"
 requested = "version:>=0.3.0"
-rev = "7b56c39c450179cb601f9e11c6524abb7ddee7a0"
+rev = "68a99cded5374690c372810e8a0301753617da22"
 pkg = "lin-community/postgres"
-version = "0.3.2"
+version = "0.3.3"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["db", "smart_socket", "tls"]
 
@@ -417,12 +417,12 @@ deps = ["tls"]
 [[package]]
 name = "dep_smart_http"
 git = "https://github.com/lin-community/smart-http.git"
-requested = "version:^0.1.3"
-rev = "e3615b62eb64ba4d3ebe3d829fc683776eb4bf05"
+requested = "version:^0.2.0"
+rev = "f67dfe25ef2a9898e4ac0188f19702a2b45becf7"
 pkg = "lin-community/smart-http"
-version = "0.1.3"
+version = "0.2.0"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["bytes", "smart_socket", "tlcp"]
+deps = ["bytes", "smart_socket"]
 
 [[package]]
 name = "dep_smtp"
@@ -506,9 +506,9 @@ deps = ["ip_trie", "resilience", "url"]
 name = "dep_ws"
 git = "https://github.com/lin-community/ws.git"
 requested = "version:>=0.5.2"
-rev = "624de027edb577c5934868c393b0761a13c9d83a"
+rev = "63b71d8b3d82421e145103c17bfd43b17d5570bd"
 pkg = "lin-community/ws"
-version = "0.5.3"
+version = "0.5.4"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -587,10 +587,10 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "grove"
 git = "https://github.com/lin-community/grove.git"
-requested = "version:>=0.7.0"
-rev = "4cd0b4b5994c8f0d6318533143082338f9f076ca"
+requested = "version:>=0.8.2"
+rev = "97aae19a6067e47e1dfe5cdf0da767e008456fa3"
 pkg = "lin-community/grove"
-version = "0.7.0"
+version = "0.8.2"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["gzip", "router", "tzdb", "url"]
 
@@ -608,9 +608,9 @@ deps = ["tls"]
 name = "gzip"
 git = "https://github.com/lin-community/gzip.git"
 requested = "version:>=0.3.0"
-rev = "4e52b69da175ba0dea5e8bdd57c8e723b6fa26cd"
+rev = "cffcda8d1865ceff843732486a5ef0bed3b0fa95"
 pkg = "lin-community/gzip"
-version = "0.3.2"
+version = "0.3.3"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["bytes"]
 
@@ -742,9 +742,9 @@ deps = ["smart_socket", "tls"]
 name = "regex"
 git = "https://github.com/lin-community/regex.git"
 requested = "version:>=0.1.1"
-rev = "ac4e45505a60e0ebc1d4d4ad0a527d75066d6c48"
+rev = "702b359f5b269ea3c2edf00125645f1a22402af7"
 pkg = "lin-community/regex"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -759,30 +759,30 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "router"
 git = "https://github.com/lin-community/router.git"
-requested = "version:>=0.1.10"
-rev = "5cbe96f56c2dadc430d608008b3644c869a3b094"
+requested = "version:>=0.1.14"
+rev = "039fca8bc1e6078365f648166dcafa4434767f3f"
 pkg = "lin-community/router"
-version = "0.1.12"
+version = "0.1.14"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["smart_http"]
 
 [[package]]
 name = "smart_http"
 git = "https://github.com/lin-community/smart-http.git"
-requested = "version:^0.1.0"
-rev = "e8a10b085964e5b10510f72a6e37642216734ebe"
+requested = "version:^0.2.0"
+rev = "f67dfe25ef2a9898e4ac0188f19702a2b45becf7"
 pkg = "lin-community/smart-http"
-version = "0.1.2"
+version = "0.2.0"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["bytes", "dep_tlcp", "dep_tls", "smart_socket"]
+deps = ["bytes", "smart_socket"]
 
 [[package]]
 name = "smart_socket"
 git = "https://github.com/lin-community/smart-socket.git"
-requested = "version:>=0.2.5"
-rev = "5b11ad54ca26d08b2d8d59c91c00bb1193adc491"
+requested = "version:>=0.2.6"
+rev = "03b5ff32458127ae9af552a075b706a99e682168"
 pkg = "lin-community/smart-socket"
-version = "0.2.5"
+version = "0.2.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -797,10 +797,10 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "storage_eng"
 git = "https://github.com/lin-community/storage.git"
-requested = "version:>=0.1.0"
-rev = "23f4805d0200641de7e11a9cadb7891c6d6db635"
+requested = "version:>=0.1.2"
+rev = "45d758c334ede3f89c9327ca5200ba96884ae7b4"
 pkg = "lin-community/storage"
-version = "0.1.1"
+version = "0.1.2"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -826,9 +826,9 @@ deps = ["asn1", "gm"]
 name = "tls"
 git = "https://github.com/lin-community/tls.git"
 requested = "version:>=0.5.0"
-rev = "2375ad01540ec5475fd70d2888d2cf770a17103e"
+rev = "d95d4c82ecd72e8fb2165f38a26d5dcf4c760b31"
 pkg = "lin-community/tls"
-version = "0.5.1"
+version = "0.5.2"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["pqc"]
 
@@ -836,9 +836,9 @@ deps = ["pqc"]
 name = "toml"
 git = "https://github.com/lin-community/toml.git"
 requested = "version:>=0.2.0"
-rev = "9c984297b95408f13d205c4cfd98ef2328e5e493"
+rev = "e7d5f5c996f16072fdfafdcddfdc5f123813817c"
 pkg = "lin-community/toml"
-version = "0.2.2"
+version = "0.2.3"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -891,9 +891,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "yaml"
 git = "https://github.com/lin-community/yaml.git"
 requested = "version:>=0.2.0"
-rev = "d72b0e6a3c803a5e4becca14595e66457c6aa9ab"
+rev = "baf202a9a6a3b44b345c609b79370f7c3cf2f14c"
 pkg = "lin-community/yaml"
-version = "0.2.2"
+version = "0.2.3"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
