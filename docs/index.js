@@ -1029,12 +1029,29 @@ $ arbor compliance check --profile mlps3 --format sarif .`
     return highlightLin(src);
   }
 
+  const LANG_KEY = "arbor-doc-lang-v2";
   const params = new URLSearchParams(location.search);
   const qLang = params.get("lang");
-  const browserZh = typeof navigator !== "undefined" && /^zh\b/i.test(navigator.language || (navigator.languages && navigator.languages[0]) || "");
-  let lang = browserZh ? "zh" : "en";
+  function detectDefaultLang() {
+    if (typeof navigator !== "undefined") {
+      const langs = Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : [navigator.language];
+      if (langs.some((l) => typeof l === "string" && /^zh\b|^zh[-_]/i.test(l.trim()))) {
+        return "zh";
+      }
+    }
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      if (/^Asia\/(Shanghai|Chongqing|Harbin|Urumqi|Hong_Kong|Taipei|Macau)$/i.test(tz)) {
+        return "zh";
+      }
+    } catch {}
+    return "en";
+  }
+  let lang = detectDefaultLang();
   try {
-    const savedLang = localStorage.getItem("arbor-doc-lang");
+    const savedLang = localStorage.getItem(LANG_KEY);
     if (savedLang === "zh" || savedLang === "en") lang = savedLang;
   } catch {}
   if (qLang === "zh" || qLang === "en") lang = qLang;
@@ -1391,7 +1408,7 @@ $ arbor compliance check --profile mlps3 --format sarif .`
 
   document.getElementById("langBtn").addEventListener("click", () => {
     lang = lang === "en" ? "zh" : "en";
-    try { localStorage.setItem("arbor-doc-lang", lang); } catch {}
+    try { localStorage.setItem(LANG_KEY, lang); } catch {}
     applyI18n();
   });
 
