@@ -73,10 +73,15 @@ internal fun SendFileFallbackToStdHttp(resp: ArborResponse, spec: FileResponseSp
 	if resp.contentType.Len() > 0 {
 		_ = out.SetHeader("Content-Type", resp.contentType)
 	}
-	for k in resp.headers.Keys() {
-		if let .Some(v) = resp.headers.Get(k) {
-			_ = out.SetHeader(k, v)
-		}
+	if resp.useDefaultSecurityHeaders {
+		_ = out.SetHeader("Content-Security-Policy", DEFAULT_SECURITY_CSP)
+		_ = out.SetHeader("X-Frame-Options", "DENY")
+		_ = out.SetHeader("X-Content-Type-Options", "nosniff")
+		_ = out.SetHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+		_ = out.SetHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	}
+	for k, v in resp.headers {
+		_ = out.SetHeader(k, v)
 	}
 	out
 }

@@ -1,15 +1,16 @@
 //! Standard-library `std.http` server adapter for `ArborApp`.
 //!
 //! Explicitly defaults `maxKeepAliveRequests = 0` (unlimited) to eliminate the `std.http`
-//! `ka=100` connection-churn footgun, and executes `/healthz` & `/readyz` probes on the
-//! zero-context fast path ahead of `ArborRequestContext` and `AuthenticateDualTrack`.
+//! `ka=100` connection-churn footgun, uses lazy `StdFastContext` + 16-shard cache-line-isolated
+//! counters, and executes `/healthz` & `/readyz` probes on the zero-context fast path ahead of
+//! `ArborRequestContext` and `AuthenticateDualTrack`.
 
 @file:When(BuildTarget.HAS_NET)
 
-import core.atomic
 import std.http
 import std.net
 import std.time
+import uuid
 import arbor.core as tcore
 import arbor.security as tsec
 
@@ -49,14 +50,150 @@ pub fun BuildStdServerConfig(opts: StdHttpServerOptions) -> http.ServerConfig {
 	}
 }
 
+struct StdFastLazy {
+	traceId: String
+	clientIp: String
+	clientMeta: ?tcore.ClientMeta
+	startedAt: ?time.Instant
+}
+
+struct StdFastState {
+	headers: Map[String, String]
+	resolver: ^tcore.TrustedProxyResolver
+	budget: time.Duration
+	actor: ?^tcore.Principal
+	lazy: ?^StdFastLazy
+}
+
+struct StdFastContext {
+	st: ^StdFastState
+}
+
+def StdFastContext {
+	fun EnsureLazy(self) -> ^StdFastLazy {
+		if let .Some(l) = (*self.st).lazy {
+			return l
+		}
+		let l = box StdFastLazy{
+			traceId: ""
+			clientIp: ""
+			clientMeta: .None
+			startedAt: .None
+		}
+		(*self.st).lazy = .Some(l)
+		l
+	}
+}
+
+def StdFastContext: tcore.RequestContext {
+	pub fun TraceId(self) -> String {
+		let l = self.EnsureLazy()
+		if (*l).traceId.Len() > 0 {
+			return (*l).traceId
+		}
+		let incoming = tcore.LookupHeaderCI((*self.st).headers, "X-Trace-Id") ?? ""
+		let id = if incoming.Len() >= 8 && incoming.Len() <= 64 {
+			tcore.SanitizeHeaderToken(incoming, 64)
+		} else {
+			uuid.NewV7().ToString()
+		}
+		(*l).traceId = id
+		id
+	}
+
+	pub fun TenantId(self) -> String {
+		match (*self.st).actor {
+			.Some(p) => (*p).tenantId
+			.None => ""
+		}
+	}
+
+	pub fun ClientIp(self) -> String {
+		let l = self.EnsureLazy()
+		if (*l).clientIp.Len() > 0 {
+			return (*l).clientIp
+		}
+		let xff = tcore.LookupHeaderCI((*self.st).headers, "X-Forwarded-For")
+		let ip = (*(*self.st).resolver).ResolveClientIp("127.0.0.1", xff)
+		(*l).clientIp = ip
+		ip
+	}
+
+	pub fun Actor(self) -> ?tcore.Principal {
+		match (*self.st).actor {
+			.Some(p) => .Some(*p)
+			.None => .None
+		}
+	}
+
+	pub fun RemainingBudget(self) -> time.Duration {
+		let l = self.EnsureLazy()
+		let started = match (*l).startedAt {
+			.Some(t) => t
+			.None => {
+				(*l).startedAt = .Some(time.Instant.Now())
+				return (*self.st).budget
+			}
+		}
+		let elapsed = started.Elapsed()
+		let rem = (*self.st).budget - elapsed
+		if rem.IsNegative() {
+			return time.Duration.Zero()
+		}
+		rem
+	}
+
+	pub fun IsCanceled(self) -> Bool {
+		match (*self.st).lazy {
+			.None => false
+			.Some(l) => {
+				if (*l).startedAt.IsNone() {
+					return false
+				}
+				self.RemainingBudget().IsZero() && !(*self.st).budget.IsZero()
+			}
+		}
+	}
+
+	pub fun Header(self, name: String) -> ?String {
+		tcore.LookupHeaderCI((*self.st).headers, name)
+	}
+
+	pub fun ClientMeta(self) -> tcore.ClientMeta {
+		let l = self.EnsureLazy()
+		if let .Some(cm) = (*l).clientMeta {
+			return cm
+		}
+		let cm = tcore.ClientMeta.FromHeaders((*self.st).headers)
+		(*l).clientMeta = .Some(cm)
+		cm
+	}
+
+	pub fun Param(self, _name: String) -> ?String {
+		.None
+	}
+
+	pub fun ParamOr(self, _name: String, fallback: String) -> String {
+		fallback
+	}
+
+	pub fun Query(self, _name: String) -> ?String {
+		.None
+	}
+
+	pub fun QueryOr(self, _name: String, fallback: String) -> String {
+		fallback
+	}
+}
+
 /// HTTP/1.1 `std.http` server adapter bridging `ArborApp` with fast-path `/healthz` & `/readyz`
 /// bypass and explicit `maxKeepAliveRequests = 0`.
 pub struct StdHttpAdapter {
 	app: ArborApp
 	opts: StdHttpServerOptions
-	resolver: tcore.TrustedProxyResolver
-	fastProbeHits: ^atomic.I64
-	authDispatches: ^atomic.I64
+	resolver: ^tcore.TrustedProxyResolver
+	fastProbeHits: ShardedCounter
+	authDispatches: ShardedCounter
 }
 
 def StdHttpAdapter {
@@ -67,9 +204,9 @@ def StdHttpAdapter {
 		.Ok(StdHttpAdapter{
 			app: app
 			opts: opts
-			resolver: resolver
-			fastProbeHits: box atomic.I64.New(0)
-			authDispatches: box atomic.I64.New(0)
+			resolver: box resolver
+			fastProbeHits: ShardedCounter.New()
+			authDispatches: ShardedCounter.New()
 		})
 	}
 
@@ -80,24 +217,25 @@ def StdHttpAdapter {
 
 	/// Returns how many `/healthz` / `/readyz` requests took the zero-context fast-path bypass.
 	pub fun FastProbeCount(self) -> I64 {
-		(*self.fastProbeHits).Load()
+		self.fastProbeHits.Load()
 	}
 
 	/// Returns how many requests ran through full `ArborRequestContext` / dual-track auth dispatch.
 	pub fun AuthDispatchCount(self) -> I64 {
-		(*self.authDispatches).Load()
+		self.authDispatches.Load()
 	}
 
 	/// Handles a single `std.http.Request`, bypassing `ArborRequestContext` and auth on `/healthz` & `/readyz`.
 	pub fun HandleStdRequest(self, req: http.Request) -> http.Response {
+		let shard = ShardFromPath(req.path)
 		// Fast-path `/healthz` & `/readyz` probe bypass ahead of heavy context & auth allocation.
 		if let .Some(probe) = self.app.TryFastProbe(req.method, req.path) {
-			_ = (*self.fastProbeHits).FetchAdd(1)
+			self.fastProbeHits.Inc(shard)
 			return ArborResponseToStdHttp(probe)
 		}
 
-		_ = (*self.authDispatches).FetchAdd(1)
-		let ctx = tcore.ArborRequestContext.New("127.0.0.1", req.headers, self.resolver, self.opts.requestBudget)
+		self.authDispatches.Inc(shard)
+		var actor: ?^tcore.Principal = .None
 		if let .Some(codec) = self.opts.authCodec {
 			if let .Ok(ar) = tsec.AuthenticateDualTrack(
 				codec,
@@ -106,7 +244,16 @@ def StdHttpAdapter {
 				self.opts.sessionCookieName,
 				self.opts.csrfCookieName,
 			) {
-				ctx.SetActor(ar.principal)
+				actor = .Some(box ar.principal)
+			}
+		}
+		let ctx = StdFastContext{
+			st: box StdFastState{
+				headers: req.headers
+				resolver: self.resolver
+				budget: self.opts.requestBudget
+				actor: actor
+				lazy: .None
 			}
 		}
 		let resp = self.app.Dispatch(ctx, req.method, req.path, req.body)
@@ -176,10 +323,15 @@ pub fun ArborResponseToStdHttp(resp: ArborResponse) -> http.Response {
 	if resp.contentType.Len() > 0 {
 		_ = out.SetHeader("Content-Type", resp.contentType)
 	}
-	for k in resp.headers.Keys() {
-		if let .Some(v) = resp.headers.Get(k) {
-			_ = out.SetHeader(k, v)
-		}
+	if resp.useDefaultSecurityHeaders {
+		_ = out.SetHeader("Content-Security-Policy", DEFAULT_SECURITY_CSP)
+		_ = out.SetHeader("X-Frame-Options", "DENY")
+		_ = out.SetHeader("X-Content-Type-Options", "nosniff")
+		_ = out.SetHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+		_ = out.SetHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	}
+	for k, v in resp.headers {
+		_ = out.SetHeader(k, v)
 	}
 	out
 }

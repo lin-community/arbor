@@ -118,6 +118,10 @@ def ClientMeta {
 	pub fun FromHeaders(headers: Map[String, String]) -> ClientMeta {
 		let rawPlat = LookupHeaderCI(headers, "X-Platform") ?? ""
 		let rawVer = LookupHeaderCI(headers, "X-Client-Version") ?? ""
+		ClientMeta.FromValues(rawPlat, rawVer)
+	}
+
+	internal fun FromValues(rawPlat: String, rawVer: String) -> ClientMeta {
 		let safePlat = SanitizeHeaderToken(rawPlat, 32)
 		let safeVer = SanitizeHeaderToken(rawVer, 32)
 		ClientMeta{
@@ -128,7 +132,7 @@ def ClientMeta {
 	}
 }
 
-fun SanitizeHeaderToken(raw: String, maxLen: I64) -> String {
+internal fun SanitizeHeaderToken(raw: String, maxLen: I64) -> String {
 	if raw.Len() == 0 {
 		return ""
 	}
@@ -324,7 +328,7 @@ pub fun AsciiEqualFold(a: String, b: String) -> Bool {
 	true
 }
 
-/// Case-insensitive HTTP header lookup helper (zero intermediate string allocations).
+/// Case-insensitive HTTP header lookup helper (zero intermediate string or key-list allocations).
 pub fun LookupHeaderCI(headers: Map[String, String], name: String) -> ?String {
 	if headers.Len() == 0 {
 		return .None
@@ -332,9 +336,9 @@ pub fun LookupHeaderCI(headers: Map[String, String], name: String) -> ?String {
 	if let .Some(v) = headers.Get(name) {
 		return .Some(v)
 	}
-	for k in headers.Keys() {
+	for k, v in headers {
 		if AsciiEqualFold(k, name) {
-			return headers.Get(k)
+			return .Some(v)
 		}
 	}
 	.None

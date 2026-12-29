@@ -25,6 +25,9 @@ pub struct ArborResponse {
 	pub body: String
 	/// Optional zero-copy file descriptor streamed via `smart-http` `SendFile` / `SendFileRange`.
 	pub sendFile: ?FileResponseSpec = .None
+	/// When `true`, HTTP adapters and `ToJson()` emit `DefaultSecurityHeaders("", false)` automatically
+	/// without allocating a per-response 5-entry `Map[String, String]` on the hot path.
+	pub useDefaultSecurityHeaders: Bool = false
 }
 
 def ArborResponse {
@@ -33,8 +36,9 @@ def ArborResponse {
 		ArborResponse{
 			status: status
 			contentType: "application/json; charset=utf-8"
-			headers: DefaultSecurityHeaders("", false)
+			headers: Map[String, String].New()
 			body: body
+			useDefaultSecurityHeaders: true
 		}
 	}
 
@@ -43,13 +47,23 @@ def ArborResponse {
 		ArborResponse{
 			status: status
 			contentType: "text/plain; charset=utf-8"
-			headers: DefaultSecurityHeaders("", false)
+			headers: Map[String, String].New()
 			body: body
+			useDefaultSecurityHeaders: true
 		}
 	}
 
 	/// Constructs an HTML response with strict CSP nonce security headers.
 	pub fun Html(status: I64, body: String, cspNonce: String, prodMode: Bool) -> ArborResponse {
+		if cspNonce.Len() == 0 && !prodMode {
+			return ArborResponse{
+				status: status
+				contentType: "text/html; charset=utf-8"
+				headers: Map[String, String].New()
+				body: body
+				useDefaultSecurityHeaders: true
+			}
+		}
 		ArborResponse{
 			status: status
 			contentType: "text/html; charset=utf-8"
@@ -63,8 +77,24 @@ def ArborResponse {
 		ArborResponse{
 			status: 204
 			contentType: ""
-			headers: DefaultSecurityHeaders("", false)
+			headers: Map[String, String].New()
 			body: ""
+			useDefaultSecurityHeaders: true
+		}
+	}
+
+	/// Constructs a `200 OK` Server-Sent Events (`text/event-stream; charset=utf-8`) response
+	/// with `Cache-Control: no-cache`, `X-Accel-Buffering: no`, and `DefaultSecurityHeaders`.
+	pub fun Sse(body: String) -> ArborResponse {
+		let hdrs = Map[String, String].New()
+		hdrs.Set("Cache-Control", "no-cache")
+		hdrs.Set("X-Accel-Buffering", "no")
+		ArborResponse{
+			status: 200
+			contentType: "text/event-stream; charset=utf-8"
+			headers: hdrs
+			body: body
+			useDefaultSecurityHeaders: true
 		}
 	}
 
@@ -153,21 +183,95 @@ def ArborResponse {
 		tcore.AppendJsonQuoted(sb, self.contentType)
 		sb.Append(#","headers":{"#)
 		var first = true
-		for k in self.headers.Keys() {
-			if let .Some(v) = self.headers.Get(k) {
-				if !first {
-					sb.AppendByte(b',')
-				}
-				first = false
-				tcore.AppendJsonQuoted(sb, k)
-				sb.AppendByte(b':')
-				tcore.AppendJsonQuoted(sb, v)
+		if self.useDefaultSecurityHeaders {
+			if !self.headers.Has("Content-Security-Policy") {
+				AppendJsonHeaderPair(sb, "Content-Security-Policy", DEFAULT_SECURITY_CSP, var first)
 			}
+			if !self.headers.Has("X-Frame-Options") {
+				AppendJsonHeaderPair(sb, "X-Frame-Options", "DENY", var first)
+			}
+			if !self.headers.Has("X-Content-Type-Options") {
+				AppendJsonHeaderPair(sb, "X-Content-Type-Options", "nosniff", var first)
+			}
+			if !self.headers.Has("Referrer-Policy") {
+				AppendJsonHeaderPair(sb, "Referrer-Policy", "strict-origin-when-cross-origin", var first)
+			}
+			if !self.headers.Has("Permissions-Policy") {
+				AppendJsonHeaderPair(sb, "Permissions-Policy", "camera=(), microphone=(), geolocation=()", var first)
+			}
+		}
+		for k, v in self.headers {
+			AppendJsonHeaderPair(sb, k, v, var first)
 		}
 		sb.Append(#"},"body":"#)
 		tcore.AppendJsonQuoted(sb, self.body)
 		sb.AppendByte(b'}')
 		sb.Build()
+	}
+}
+
+fun AppendJsonHeaderPair(sb: StringBuilder, k: String, v: String, var first: Bool) {
+	if !first {
+		sb.AppendByte(b',')
+	}
+	first = false
+	tcore.AppendJsonQuoted(sb, k)
+	sb.AppendByte(b':')
+	tcore.AppendJsonQuoted(sb, v)
+}
+
+/// Ergonomic Server-Sent Events (SSE) builder for AI/LLM token streaming and real-time feeds.
+///
+/// Validates frames via `FormatSseFrame` (blocking CR/LF injection) and produces a `200 OK`
+/// `text/event-stream; charset=utf-8` `ArborResponse` with `Cache-Control: no-cache`,
+/// `X-Accel-Buffering: no`, and full `DefaultSecurityHeaders`.
+pub struct SseStream {
+	buf: StringBuilder
+	eventCount: ^I64
+}
+
+def SseStream {
+	/// Creates an empty `SseStream` frame accumulator.
+	pub fun New() -> SseStream {
+		SseStream{ buf: StringBuilder.WithCapacity(256); eventCount: box 0 }
+	}
+
+	/// Appends a named SSE event frame (`event:`, optional `id:`, `data:`) with CR/LF injection guards.
+	pub fun Send(self, eventName: String, id: String, data: String) -> Unit ! tcore.ArborError {
+		self.SendWithRetry(eventName, id, data, 0)
+	}
+
+	/// Appends an SSE event frame with an optional `retry:` reconnect hint in milliseconds.
+	pub fun SendWithRetry(self, eventName: String, id: String, data: String, retryMs: I64) -> Unit ! tcore.ArborError {
+		let frame = try FormatSseFrame(eventName, id, data, retryMs)
+		self.buf.Append(frame)
+		*self.eventCount = *self.eventCount + 1
+		.Ok(.())
+	}
+
+	/// Appends an unnamed `data:` SSE frame (ideal for OpenAI/LLM `data: {...}\n\n` delta streams).
+	pub fun SendData(self, data: String) -> Unit ! tcore.ArborError {
+		self.SendWithRetry("", "", data, 0)
+	}
+
+	/// Appends a named JSON event frame (`event: <name>\ndata: <json>\n\n`).
+	pub fun SendJson(self, eventName: String, jsonPayload: String) -> Unit ! tcore.ArborError {
+		self.SendWithRetry(eventName, "", jsonPayload, 0)
+	}
+
+	/// Appends the canonical SSE keep-alive heartbeat comment (`: heartbeat\n\n`).
+	pub fun Heartbeat(self) {
+		self.buf.Append(SseHeartbeatFrame())
+	}
+
+	/// Returns how many SSE event frames have been written to this stream.
+	pub fun EventCount(self) -> I64 {
+		*self.eventCount
+	}
+
+	/// Materializes the accumulated frames as a `200 OK` `text/event-stream; charset=utf-8` `ArborResponse`.
+	pub fun Build(self) -> ArborResponse {
+		ArborResponse.Sse(self.buf.Build())
 	}
 }
 
@@ -184,6 +288,11 @@ pub fun Json(body: String) -> ArborResponse {
 /// Concise `200 OK` HTML response shorthand with `DefaultSecurityHeaders` (`arbor.Html("<h1>Hi</h1>")`).
 pub fun Html(body: String) -> ArborResponse {
 	ArborResponse.Html(200, body, "", false)
+}
+
+/// Concise `200 OK` SSE response shorthand (`arbor.Sse(frames)`).
+pub fun Sse(body: String) -> ArborResponse {
+	ArborResponse.Sse(body)
 }
 
 /// Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`

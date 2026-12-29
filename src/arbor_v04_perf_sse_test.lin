@@ -1,0 +1,189 @@
+//! Unit and concurrency (`--race`) tests for `arbor 0.4.1`:
+//! - Lock-free copy-on-write `ArborRouteSnapshot` under concurrent `Dispatch` + dynamic `RegisterRoute`/`Use`
+//! - Zero-alloc inline `MatchedRouteParams` (1, 2, and 3+ params, percent-decoding, backtracking, `*wildcard`)
+//! - Implicit `useDefaultSecurityHeaders` parity across `ToJson()`, `StdHttpAdapter`, and `WithHeader` overrides
+//! - AI-native `SseStream`, `arbor.Sse`, `app.StreamSse` / `StreamSsePublic`, and `RouteGroup.StreamSse*` (`ARBOR001`)
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import std.time
+import arbor.core as tcore
+import arbor.web as tweb
+
+@Test
+fun TestV041_SseStreamErgonomicsAndArbor001Guardrails(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.Default())
+
+	// ARBOR001 fail-closed enforcement on StreamSse / StreamSsePublic
+	t.Assert(app.StreamSse("/ai/bad1", "") { _ctx, _sse => .Ok(.()) }.IsErr(), "empty policyName rejected")
+	t.Assert(app.StreamSsePublic("/ai/bad2", "  ") { _ctx, _sse => .Ok(.()) }.IsErr(), "empty publicReason rejected")
+
+	_ = t.AssertOk(app.StreamSsePublic("/ai/tokens", "public AI token stream") { ctx, sse =>
+		let model = ctx.QueryOr("model", "lin-1")
+		try sse.Send("meta", "0", model)
+		try sse.SendJson("delta", #"{"token":"Hello "}"#)
+		try sse.SendData("[DONE]")
+		sse.Heartbeat()
+		t.Equal(sse.EventCount(), 3, "tracked 3 SSE events")
+		.Ok(.())
+	})
+
+	let grp = app.Group("/api/v1/ai", "ai")
+	_ = t.AssertOk(grp.StreamSse("/chat", "ai:chat") { _ctx, sse =>
+		try sse.SendWithRetry("reply", "1", "ok", 2500)
+		.Ok(.())
+	})
+
+	// CR/LF injection inside SSE event name must fail closed with 400 ProblemDetail
+	_ = t.AssertOk(app.StreamSsePublic("/ai/inject", "crlf rejection test") { _ctx, sse =>
+		try sse.Send("bad\r\nevent", "1", "x")
+		.Ok(.())
+	})
+	app.MarkReady()
+
+	let r = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ai/tokens?model=neon" })
+	t.Equal(r.status, 200, "SSE route returns 200 OK")
+	t.Equal(r.contentType, "text/event-stream; charset=utf-8", "SSE Content-Type")
+	t.Equal(r.headers.Get("Cache-Control") ?? "", "no-cache", "SSE Cache-Control")
+	t.Equal(r.headers.Get("X-Accel-Buffering") ?? "", "no", "SSE X-Accel-Buffering")
+	t.Assert(r.useDefaultSecurityHeaders, "SSE preserves default security headers")
+	t.Assert(r.body.Contains("event: meta\nid: 0\ndata: neon\n\n"), "named SSE event rendered")
+	t.Assert(r.body.Contains(#"event: delta\#ndata: {"token":"Hello "}\#n\#n"#), "JSON SSE event rendered")
+	t.Assert(r.body.Contains("data: [DONE]\n\n"), "SendData frame rendered")
+	t.Assert(r.body.Contains(": heartbeat\n\n"), "heartbeat comment rendered")
+
+	let rGrp = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/ai/chat" })
+	t.Equal(rGrp.status, 200)
+	t.Assert(rGrp.body.Contains("retry: 2500\n"), "retry directive emitted")
+
+	let rBad = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ai/inject" })
+	t.Equal(rBad.status, 400, "CRLF injection in SSE event name rejected fail-closed")
+
+	// Direct shorthand arbor.Sse(...)
+	let direct = tweb.Sse("data: hi\n\n")
+	t.Equal(direct.status, 200)
+	t.Equal(direct.contentType, "text/event-stream; charset=utf-8")
+	t.Equal(direct.body, "data: hi\n\n")
+}
+
+@Test
+fun TestV041_MatchedRouteParamsInlineAndMultiParamBacktracking(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.Default())
+	app.Public("/p1/:a") { ctx => tweb.Text("a=" + ctx.ParamOr("a", "")) }
+	app.Public("/p2/:a/:b") { ctx =>
+		tweb.Text("a=" + ctx.ParamOr("a", "") + ",b=" + ctx.ParamOr("b", ""))
+	}
+	app.Public("/p3/:a/:b/:c") { ctx =>
+		tweb.Text(ctx.ParamOr("a", "") + "|" + ctx.ParamOr("b", "") + "|" + ctx.ParamOr("c", ""))
+	}
+	app.Public("/p3/:a/static/:c") { ctx =>
+		tweb.Text("static:" + ctx.ParamOr("a", "") + ":" + ctx.ParamOr("c", ""))
+	}
+	app.Public("/files/*rest") { ctx => tweb.Text("rest=" + ctx.ParamOr("rest", "")) }
+	app.MarkReady()
+
+	let r1 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/p1/hello%20lin" })
+	t.Equal(r1.body, "a=hello lin", "single inline param decodes %20")
+
+	let r2 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/p2/org1/ord99" })
+	t.Equal(r2.body, "a=org1,b=ord99", "two inline params extracted")
+
+	let r3 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/p3/x/y/z" })
+	t.Equal(r3.body, "x|y|z", "three+ params spill cleanly into overflow map")
+
+	let rStatic = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/p3/x/static/z" })
+	t.Equal(rStatic.body, "static:x:z", "static priority beats :param")
+
+	let rWild = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/files/a/b/c%20d.txt" })
+	t.Equal(rWild.body, "rest=a/b/c d.txt", "wildcard captures and decodes remaining segments")
+}
+
+@Test
+fun TestV041_ImplicitDefaultSecurityHeadersAndToJsonOverrideParity(t: ^testing.Test) {
+	let plain = tweb.Text("hello")
+	t.Assert(plain.useDefaultSecurityHeaders, "arbor.Text sets implicit default security headers")
+	t.Equal(plain.headers.Len(), 0, "no eager 5-entry header Map allocated on hot path")
+
+	let js = plain.ToJson()
+	t.Assert(js.Contains(#""X-Frame-Options":"DENY""#), "ToJson materializes X-Frame-Options")
+	t.Assert(js.Contains(#""X-Content-Type-Options":"nosniff""#), "ToJson materializes nosniff")
+	t.Assert(js.Contains(#""Content-Security-Policy":"#), "ToJson materializes CSP")
+
+	let overridden = tweb.Json(#"{"ok":true}"#).WithHeader("X-Frame-Options", "SAMEORIGIN")
+	let jsOver = overridden.ToJson()
+	t.Assert(jsOver.Contains(#""X-Frame-Options":"SAMEORIGIN""#), "explicit header overrides default in ToJson")
+	t.Equal(jsOver.Contains(#""X-Frame-Options":"DENY""#), false, "no duplicate overridden header in ToJson")
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestV041_LockFreeRouteSnapshotCowConcurrentRace(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.Default())
+	app.Public("/static") { _ctx => tweb.Text("ok") }
+	app.Public("/items/:id") { ctx => tweb.Text("id=" + ctx.ParamOr("id", "")) }
+	app.MarkReady()
+
+	let resolver = t.AssertOk(tcore.TrustedProxyResolver.FromCidrs([]))
+	let workers: I64 = 4
+	let doneCh = Channel[Bool].New(workers)
+	var w: I64 = 0
+	for w < workers {
+		_ = spawn {
+			let ctx = tcore.ArborRequestContext.New(
+				"127.0.0.1",
+				Map[String, String].New(),
+				resolver,
+				time.Duration.FromSeconds(5),
+			)
+			var ok = true
+			var i: I64 = 0
+			for i < 80 {
+				let r1 = app.Dispatch(ctx, "GET", "/static", "")
+				if r1.status != 200 || r1.body != "ok" {
+					ok = false
+					break
+				}
+				let r2 = app.Dispatch(ctx, "GET", "/items/42", "")
+				if r2.status != 200 || r2.body != "id=42" {
+					ok = false
+					break
+				}
+				i += 1
+			}
+			_ = doneCh.TrySend(ok)
+		}
+		w += 1
+	}
+
+	// Mutate route table + global middleware CONCURRENTLY while 4 workers dispatch lock-free!
+	app.Public("/hot-added-1") { _ctx => tweb.Text("hot1") }
+	app.Public("/hot-added-2/:slug") { ctx => tweb.Text("slug=" + ctx.ParamOr("slug", "")) }
+	app.Use { next =>
+		(ctx, body) => {
+			let resp = try next(ctx, body)
+			.Ok(resp.WithHeader("X-Hot-Mw", "1"))
+		}
+	}
+
+	var done: I64 = 0
+	for done < workers {
+		match doneCh.RecvTimeoutMs(5000) {
+			.Ok(ok) => t.Assert(ok, "concurrent lock-free reader failed")
+			_ => t.Fail("concurrent lock-free reader timed out")
+		}
+		done += 1
+	}
+
+	// Verify post-mutation routes and middleware are visible immediately!
+	let rHot1 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/hot-added-1" })
+	t.Equal(rHot1.status, 200)
+	t.Equal(rHot1.body, "hot1")
+	t.Equal(rHot1.headers.Get("X-Hot-Mw") ?? "", "1")
+
+	let rHot2 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/hot-added-2/arbor" })
+	t.Equal(rHot2.status, 200)
+	t.Equal(rHot2.body, "slug=arbor")
+	t.Equal(rHot2.headers.Get("X-Hot-Mw") ?? "", "1")
+	t.Equal(app.InFlightCount(), 0, "sharded in-flight counter drained back to 0")
+}

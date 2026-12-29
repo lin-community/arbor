@@ -225,6 +225,36 @@ def ArborApp {
 		let meta = try BuildProtectedMeta("DELETE", path, policyName, "")
 		self.RegisterRoute(meta, handler)
 	}
+
+	/// Registers a policy-protected Server-Sent Events (`text/event-stream`) route (`ARBOR001` enforced).
+	pub fun StreamSse(
+		self,
+		path: String,
+		policyName: String,
+		handler: (dyn tcore.RequestContext, SseStream) -> Unit ! tcore.ArborError,
+	) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("GET", path, policyName, "")
+		self.RegisterRoute(meta) { ctx, _body =>
+			let stream = SseStream.New()
+			try handler(ctx, stream)
+			.Ok(stream.Build())
+		}
+	}
+
+	/// Registers an explicitly public Server-Sent Events (`text/event-stream`) route (`ARBOR001` enforced).
+	pub fun StreamSsePublic(
+		self,
+		path: String,
+		publicReason: String,
+		handler: (dyn tcore.RequestContext, SseStream) -> Unit ! tcore.ArborError,
+	) -> Unit ! tcore.ArborError {
+		let meta = try BuildPublicMeta("GET", path, publicReason, "")
+		self.RegisterRoute(meta) { ctx, _body =>
+			let stream = SseStream.New()
+			try handler(ctx, stream)
+			.Ok(stream.Build())
+		}
+	}
 }
 
 def RouteGroup {
@@ -337,5 +367,37 @@ def RouteGroup {
 	/// Registers an explicitly public single-port WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
 	pub fun WsPublic(self, subPath: String, publicReason: String, handler: WsHandler) -> Unit ! tcore.ArborError {
 		self.Ws(subPath, EndpointAuthMode.Public(publicReason), handler)
+	}
+
+	/// Registers a policy-protected SSE stream endpoint under this group's prefix (`ARBOR001` enforced).
+	pub fun StreamSse(
+		self,
+		subPath: String,
+		policyName: String,
+		handler: (dyn tcore.RequestContext, SseStream) -> Unit ! tcore.ArborError,
+	) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("GET", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta) { ctx, _body =>
+			let stream = SseStream.New()
+			try handler(ctx, stream)
+			.Ok(stream.Build())
+		}
+	}
+
+	/// Registers an explicitly public SSE stream endpoint under this group's prefix (`ARBOR001` enforced).
+	pub fun StreamSsePublic(
+		self,
+		subPath: String,
+		publicReason: String,
+		handler: (dyn tcore.RequestContext, SseStream) -> Unit ! tcore.ArborError,
+	) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildPublicMeta("GET", full, publicReason, self.moduleName)
+		self.RegisterInGroup(meta) { ctx, _body =>
+			let stream = SseStream.New()
+			try handler(ctx, stream)
+			.Ok(stream.Build())
+		}
 	}
 }

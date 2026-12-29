@@ -136,7 +136,9 @@ pub import arbor.web {
 	SafeHtml
 	SchemaFieldSpec
 	SdkAdapterKind
+	Sse
 	SseHeartbeatFrame
+	SseStream
 	Summary
 	Text
 	ArborApp

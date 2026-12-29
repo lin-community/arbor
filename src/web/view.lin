@@ -95,6 +95,9 @@ pub fun GenerateCspNonce() -> String ! tcore.ArborError {
 	.Ok(nonce)
 }
 
+/// Shared default Content-Security-Policy value (no nonce) reused across zero-alloc fast paths.
+internal const DEFAULT_SECURITY_CSP: String = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+
 /// Builds default hardened HTTP security response headers (CSP with nonce, XFO, nosniff, Referrer-Policy, optional HSTS).
 pub fun DefaultSecurityHeaders(cspNonce: String, enableHsts: Bool) -> Map[String, String] {
 	let hdrs = Map[String, String].New()
@@ -103,7 +106,7 @@ pub fun DefaultSecurityHeaders(cspNonce: String, enableHsts: Bool) -> Map[String
 			"'; style-src 'self' 'nonce-" + cspNonce +
 			"'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
 	} else {
-		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+		DEFAULT_SECURITY_CSP
 	}
 	hdrs.Set("Content-Security-Policy", csp)
 	hdrs.Set("X-Frame-Options", "DENY")

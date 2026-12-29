@@ -6,6 +6,7 @@
 
 import arbor.core as tcore
 import arbor.security as tsec
+import core.math
 import dep_llm as llm
 import dep_tiktoken as tiktoken
 import std.strings

@@ -109,13 +109,11 @@ def ArborApp {
 			let mcpResp = adapter.Handle(mcpServer, mcpReq)
 			let outHdrs = DefaultSecurityHeaders("", appRef.Config().env == tcore.AppEnv.Prod)
 			var outCt = "application/json; charset=utf-8"
-			for k in mcpResp.headers.Keys() {
-				if let .Some(v) = mcpResp.headers.Get(k) {
-					if tcore.AsciiEqualFold(k, "content-type") {
-						outCt = v
-					} else {
-						outHdrs.Set(k, v)
-					}
+			for k, v in mcpResp.headers {
+				if tcore.AsciiEqualFold(k, "content-type") {
+					outCt = v
+				} else {
+					outHdrs.Set(k, v)
 				}
 			}
 			.Ok(ArborResponse{
@@ -148,11 +146,9 @@ def ArborApp {
 				body: ""
 			})
 			let outHdrs = DefaultSecurityHeaders("", appRef.Config().env == tcore.AppEnv.Prod)
-			for k in mcpResp.headers.Keys() {
-				if let .Some(v) = mcpResp.headers.Get(k) {
-					if !tcore.AsciiEqualFold(k, "content-type") {
-						outHdrs.Set(k, v)
-					}
+			for k, v in mcpResp.headers {
+				if !tcore.AsciiEqualFold(k, "content-type") {
+					outHdrs.Set(k, v)
 				}
 			}
 			.Ok(ArborResponse{

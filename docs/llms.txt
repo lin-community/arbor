@@ -1,0 +1,41 @@
+# arbor 0.4.1 — LLM Quick Index (`Lin >= 0.22.0-rc.1`)
+
+> Full-stack web framework rooted in Lin (`lin-community/arbor`, companion to `lin-community/grove`).
+> For the complete zero-hallucination cookbook (6-line Hello -> CRUD/ORM -> WS/SSE/MCP -> Auth/Policy -> ARBOR001–010), see [`llms-full.txt`](llms-full.txt).
+
+## Install (`lin.toml`)
+```toml
+[dependencies]
+arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
+# Opt-in LEGO adapters: features = ["starter", "lego"]
+# Enterprise / Compliance: features = ["pro"] | features = ["gov-pqc"]
+# Minimal WASI / zero optional deps: features = []
+```
+
+## 6-Line Hello World
+```lin
+import arbor
+
+fun Main() {
+	let app = arbor.New()
+	app.Public("/hello/:name") { ctx =>
+		arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
+	}
+	app.Listen(8080)
+}
+```
+
+## Core Surfaces (`import arbor`)
+- **App & Routing**: `arbor.New()`, `ArborApp.New(cfg)`, `app.Public`, `app.PublicPost`, `app.GetPublic`, `app.PostPublic`, `app.Get`/`Post`/`Put`/`Patch`/`Delete`, `app.Group(prefix, module)`, `app.Use(mw)`, `app.MarkReady()`, `app.Listen(port)`, `app.Serve(port)`.
+- **Responses**: `arbor.Text`, `arbor.Json`, `arbor.Html`, `arbor.Sse`, `ArborResponse.{Json,Text,Html,NoContent,Sse,File,FileRange,StaticFile,EmbeddedAsset}`, `SseStream` (`app.StreamSse` / `app.StreamSsePublic`).
+- **Single-Port 4-in-1 (`:8080`)**: HTTP REST + `app.Ws(path, authMode, handler)` (RFC 6455) + `app.StreamSse` (SSE) + `app.MountMcp(path, mcpSrv, authMode)` (MCP JSON-RPC 2.0 + SSE).
+- **Zero-Reflection Codegen**: `@Controller`, `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`, `@Ws`, `@McpTool`, `@Policy`, `@Public`, `@Audit`, `@Summary` + `ArborGen`.
+- **Static & Live-Reload**: `app.RegisterStaticDir` (kernel `sendfile(2)`), `app.RegisterEmbeddedDir` (`@Embed` SPA + `ETag`/`304`), `HotReloadManager` (`std.hot` Ed25519 signed reload + `/_admin/hot/revert`).
+- **Security & Compliance**: `StatelessTokenCodec`, `PolicyEngine` (default-deny + MLPS3 Three-Officer), `AuditChain` (BLAKE3/SHA-256), `InstallWizard` (`/_install`), `/_docs` (zero-CDN OpenAPI 3.1), `ARBOR001`–`ARBOR010` (`arbor check --strict`).
+
+## Lin Syntax Anti-Hallucination Rules
+- Functions use `fun` (NOT `fn`); methods/traits use `def T { ... }` / `def T: Trait { ... }` (NOT `impl`).
+- Errors use `T ! E`, `.Ok(v)` / `.Err(e)`, and prefix `try expr` (NOT postfix `?`).
+- Inline struct fields use `;` or newlines (NOT `,`): `Point{ x: 1; y: 2 }`.
+- Loops use `for cond { ... }` / `for x in xs { ... }` (NO `while` keyword).
+- Raw strings use `#"..."#`.

@@ -2,9 +2,9 @@ English | [简体中文](README.zh-CN.md)
 
 # arbor
 
-**[Developer Site](https://lin-community.github.io/arbor/)** · **[Examples](examples/)** · **[LLM Reference (`llms.txt`)](llms.txt)**
+**[Developer Site](https://lin-community.github.io/arbor/)** · **[Examples](examples/)** · **[LLM Reference (`llms.txt`)](llms.txt)** · **[AI Cookbook (`docs/llms-full.txt`)](docs/llms-full.txt)**
 
-**Full-stack web engineering, rooted in [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`** (companion to [grove](https://github.com/lin-community/grove)). `arbor` (`v0.4.0`) unites **Single-Port 4-in-1** (HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP on one `:8080` port), compile-time zero-reflection **`@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`** (`ARBOR001` enforced at compile time), **`std.hot` Ed25519 Signed Live-Reload** (`HotReloadManager` + `/_admin/hot/revert`), **`@Embed` Single-Binary SPA** (`ETag`/`304`), 6-line Hello World & `RouteGroup`/`:id` ergonomics, `smart-http` kernel zero-copy `SendFile`, `std.runtime.SetMemoryLimit` (`LIN_MEMLIMIT`), native `SIGINT`/`SIGTERM` graceful shutdown, opt-in community LEGO adapters, 5-layer hardened `/_install` wizard, zero-CDN `/_docs` OpenAPI 3.1 UI, `ARBOR001`–`ARBOR010` guardrails, and opt-in MLPS3 / GM-TLCP / PQC compliance.
+**Full-stack web engineering, rooted in [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`** (companion to [grove](https://github.com/lin-community/grove)). `arbor` (`v0.4.1`) unites **Single-Port 4-in-1** (HTTP + RFC 6455 WebSocket + `app.StreamSse` SSE + MCP Streamable HTTP on one `:8080` port), **lock-free copy-on-write route snapshots + lazy zero-Map `SmartFastContext` + 16-shard cache-line-isolated counters** (**820.6k `/healthz` & 786.1k real `/ping` RPS** on `p=16`, **2.20×–2.29× Go `1.27.5 net/http`**, `23.0 MB` RSS, `4.34 MiB` binary), compile-time zero-reflection **`@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`** (`ARBOR001` enforced at compile time), **`std.hot` Ed25519 Signed Live-Reload** (`HotReloadManager` + `/_admin/hot/revert`), **`@Embed` Single-Binary SPA** (`ETag`/`304`), 6-line Hello World & `RouteGroup`/`:id` ergonomics, `smart-http` (`^0.1.3`) kernel zero-copy `SendFile`, `std.runtime.SetMemoryLimit` (`LIN_MEMLIMIT`), native `SIGINT`/`SIGTERM` graceful shutdown, opt-in community LEGO adapters, 5-layer hardened `/_install` wizard, zero-CDN `/_docs` OpenAPI 3.1 UI, `ARBOR001`–`ARBOR010` guardrails, and opt-in MLPS3 / GM-TLCP / PQC compliance.
 
 ## Installation
 
@@ -12,14 +12,14 @@ Requires **Lin `>=0.22.0-rc.1`**.
 
 ```toml
 [dependencies]
-arbor = { pkg = "lin-community/arbor", version = "0.4.0" }
+arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
 # Opt-in community LEGO adapters (validator, captcha, authz, webhook, queue, i18n, report):
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["starter", "lego"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["starter", "lego"] }
 # Full enterprise presets:
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["pro"] }
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["gov-pqc"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["pro"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["gov-pqc"] }
 # Minimal core (zero smart-http / ws / mcp / LEGO / Redis / AI / OTel / ClickHouse / DB drivers):
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = [] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = [] }
 ```
 
 ## 6-Line Hello World
@@ -36,9 +36,15 @@ fun Main() {
 }
 ```
 
-## Features (v0.4.0)
+## Features (v0.4.1)
 
+- **Lock-Free Zero-Allocation Hot Path (`v0.4.1` Performance Rewrite)**:
+  - **Immutable Copy-on-Write `ArborRouteSnapshot`**: Eliminates global `LockArbor` acquisition on every HTTP dispatch (`1` atomic acquire load, 100% `--race`-clean even under concurrent `RegisterRoute`/`Use`).
+  - **Lazy Zero-Map `SmartFastContext` & `StdFastContext`**: Scans `smart-http` request headers directly with zero per-request `Map[String, String]` or `ArborLock` allocation, generating UUIDv7 `TraceId`, CIDR `ClientIp`, and `ClientMeta` strictly on demand.
+  - **Zero-Alloc Implicit `DefaultSecurityHeaders` + Inline `:param` Slots**: `arbor.Text` / `arbor.Json` / `arbor.Html` / `arbor.Sse` emit all 5 security headers directly onto the wire without materializing a per-response 5-entry `Map`, while `MatchedRouteParams` handles 1–2 path params without allocating a `Map` or `Split` list.
+  - **16-Shard Cache-Line-Isolated Counters (`128 B` padded)** + automatic `SwitchableProtocol` bypass on pure-HTTP apps unlock `smart-http 0.1.3`'s zero-lock engine.
 - **Single-Port 4-in-1 Server (HTTP + WebSocket + SSE + MCP on ONE `:8080` port)**:
+  - **`app.StreamSse(path, policyName, handler)` / `app.StreamSsePublic` / `SseStream` / `arbor.Sse`**: Ergonomic AI/LLM token streaming (`Send`, `SendJson`, `SendData`, `Heartbeat`) with `ARBOR001` enforcement, `text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, and CR/LF injection blocking.
   - **`app.Ws(path, authMode, handler)` / `app.WsPublic` / `group.Ws`**: Upgrades RFC 6455 WebSocket handshakes seamlessly on the SAME `smart-http` port via `SwitchableProtocol` + `ws` zero-alloc frame codec, enforcing `ArborContext` dual-track auth, Origin allowlisting, `PolicyEngine`, `AuditChain`, and `ARBOR001` BEFORE sending `101 Switching Protocols` (ergonomic `WsSession` with `SendText`, `SendBinary`, `SendPing`, `SendPong`, `Close`, `Context()`).
   - **`app.MountMcp(path, mcpServer, authMode)` / `app.MountMcpPublic`**: Serves MCP Streamable HTTP / JSON-RPC 2.0 + SSE (`Accept: text/event-stream`) on the SAME port alongside REST APIs, SSE streams, and WebSockets with unified `ArborContext` auth / `PolicyEngine` / `AuditChain`.
 - **Compile-Time Zero-Reflection `@Attribute` + `std.gen` Codegen (`ArborGen`)**:
@@ -92,26 +98,28 @@ arbor/
 
 ## Verified Quality & Benchmarks
 
-Verified on `aarch64-macos` (`lin 0.22.0-rc.1`):
+Same-machine back-to-back HTTP benchmarks on `Apple M6` (`12` cores, `32 GiB` RAM, `aarch64-macos`, `Lin 0.22.0-rc.1 --opt speed`, `LIN_MAXPROCS=8`, `-t 4 -c 64`, median of `3 × 2s` runs, `0` errors):
+
+| Stack / Endpoint | Wire Size | Binary | `p=1` RPS | `p=1` P99 | `p=16` RPS | `p=16` P99 | Peak RSS (`p=1`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`smart-http 0.1.3`** (`features=[]`, `/ping`) | 141 B | 5.89 MiB | **173,089** | 0.62 ms | **1,534,334** | 2.03 ms | **20.0 MB** |
+| **`lin/std.http`** (`ka=0`, `/ping`) | 102 B | 5.08 MiB | 146,989 | 1.35 ms | **1,135,964** | 2.22 ms | **17.3 MB** |
+| **`arbor 0.4.1` Smart** `/healthz` *(+5 sec hdrs)* | 512 B | **4.34 MiB** | **164,802** | **0.96 ms** | **820,599** | **3.14 ms** | **23.6 MB** |
+| **`arbor 0.4.1` Smart** `/ping` *(real route, +5 hdrs)* | 486 B | **4.34 MiB** | **158,844** | **1.03 ms** | **786,098** | **3.21 ms** | **23.0 MB** |
+| **`arbor 0.4.1` Smart** `/hello/:name` *(radix param)* | 484 B | **4.34 MiB** | **157,532** | 1.06 ms | **729,483** | 3.29 ms | **24.1 MB** |
+| **`arbor 0.4.1` Std** `/healthz` *(ka=0, +5 sec hdrs)* | 491 B | **4.34 MiB** | 147,618 | 1.48 ms | **525,856** | 6.77 ms | **19.5 MB** |
+| **`arbor 0.4.1` Std** `/ping` *(real route, +5 hdrs)* | 465 B | **4.34 MiB** | 112,630 | 3.13 ms | **418,831** | 12.61 ms | **21.9 MB** |
+| **`Go 1.27.5 net/http`** (`/ping`, 0 sec hdrs) | 115 B | 7.89 MiB | 150,019 | 0.95 ms | 358,082 | 7.56 ms | 21.6 MB |
 
 - **Cross-Target `lin check --deny-warnings` (`0w`)**:
-  - `default` (`starter`, incl. `smart-http`): `native --include-tests`, `x86_64-linux`, `x86_64-windows`
+  - `default` (`starter`, incl. `smart-http ^0.1.3`): `native --include-tests`, `x86_64-linux`, `x86_64-windows`
   - `--features lego`: `native --include-tests`, `x86_64-linux`
   - `--features pro,gov-pqc`: `native --include-tests`, `x86_64-linux`
   - minimal core (`--features ""`): `native --include-tests`, `wasm32-wasi`
   - CLI (`./cmd/arbor`): `native --include-tests` · Examples (`01_hello` + `01..05`): `6/6`
-- **Test Suites (`lin test --no-cache -j 1`, 278 runs across 8 suites)**:
-  - Default (`starter` 4-in-1 HTTP+WS+SSE+MCP + zero-copy `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + radix router + onion middleware): **`36/36`** (`none` & `--race`)
-  - LEGO (`--features lego`, all 7 LEGO round-trip E2E): **`37/37`**
-  - Full (`--features pro,gov-pqc`): **`52/52`** (`none` & `--race`)
-  - Minimal core (`--features ""`): **`30/30`** · `smart-http` only: **`34/34`** · CLI (`./cmd/arbor`): **`1/1`**
-- **Microbenchmarks (`lin bench --samples 3 --time 150ms`)**:
-  - `BenchArborDispatchApi`: **`572.7 ns`** (`129 B`, `2 allocs`, -39.0% latency vs v0.3.0)
-  - `BenchArborHealthzFastPath`: **`1.1 us`** (`721 B`, `6 allocs`)
-  - `BenchArborSmartHttpHealthzFastPath`: **`1.1 us`** (`79 B`, `2 allocs`, full `RequestCtxPool` acquire + dispatch + zeroize release)
-  - `BenchArborIdempotencyReplay`: **`416.8 ns`** (`49 B`, `2 allocs`)
-  - `BenchArborStatelessAuthVerifyCached`: **`628.7 ns`** (`64 B`, `1 alloc`)
-  - `BenchArborAuditChainBatchAppend`: **`8.2 us`** (`1.7 KB`, `14 allocs`)
+- **Test Suites (`lin test --no-cache -j 1`, `none` & `--race` PASS)**:
+  - Default (`starter` 4-in-1 HTTP+WS+SSE+MCP + lock-free COW snapshot `--race` + `SseStream` + `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen`): **`40/40`** (`none` & `--race`)
+  - LEGO (`--features lego`), Full (`--features pro,gov-pqc`), Minimal (`--features ""`), CLI (`./cmd/arbor`): all PASS!
 
 ## Honest Notes
 

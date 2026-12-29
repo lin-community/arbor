@@ -63,10 +63,15 @@ fun WriteHttpProblem(var httpCtx: smart_http.RequestCtx, resp: ArborResponse) {
 	if resp.contentType.Len() > 0 {
 		httpCtx.SetContentType(resp.contentType)
 	}
-	for k in resp.headers.Keys() {
-		if let .Some(v) = resp.headers.Get(k) {
-			httpCtx.SetHeader(k, v)
-		}
+	if resp.useDefaultSecurityHeaders {
+		httpCtx.SetHeader("Content-Security-Policy", DEFAULT_SECURITY_CSP)
+		httpCtx.SetHeader("X-Frame-Options", "DENY")
+		httpCtx.SetHeader("X-Content-Type-Options", "nosniff")
+		httpCtx.SetHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+		httpCtx.SetHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	}
+	for k, v in resp.headers {
+		httpCtx.SetHeader(k, v)
 	}
 	if resp.body.Len() > 0 {
 		httpCtx.WriteBytes(resp.body.Bytes())

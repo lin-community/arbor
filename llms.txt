@@ -126,7 +126,9 @@
 - `pub import arbor.web { SafeHtml }`
 - `pub import arbor.web { SchemaFieldSpec }`
 - `pub import arbor.web { SdkAdapterKind }`
+- `pub import arbor.web { Sse }`
 - `pub import arbor.web { SseHeartbeatFrame }`
+- `pub import arbor.web { SseStream }`
 - `pub import arbor.web { Summary }`
 - `pub import arbor.web { Text }`
 - `pub import arbor.web { ArborApp }`
@@ -208,7 +210,7 @@
 - `pub fun TrustedProxyResolver.IsTrusted(self, ipStr: String) -> Bool` — Returns `true` if `ipStr` parses as an IP matching one of the trusted proxy CIDRs.
 - `pub fun TrustedProxyResolver.ResolveClientIp(self, peerIp: String, xForwardedFor: Option[String]) -> String` — Resolves the trustworthy client IP given `peerIp` and optional `X-Forwarded-For` header.
 - `pub fun AsciiEqualFold(a: String, b: String) -> Bool` — Zero-allocation ASCII case-insensitive string equality check.
-- `pub fun LookupHeaderCI(headers: Map[String,String], name: String) -> Option[String]` — Case-insensitive HTTP header lookup helper (zero intermediate string allocations).
+- `pub fun LookupHeaderCI(headers: Map[String,String], name: String) -> Option[String]` — Case-insensitive HTTP header lookup helper (zero intermediate string or key-list allocations).
 - `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun ParamOr(self, name: String, fallback: String) -> String fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — 1. RequestContext DIP trait (Spec 86 §2.2).
 - `pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String` — Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
 - `pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String,String]` — Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
@@ -899,6 +901,18 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun RouteParamContext.ParamOr(self, name: String, fallback: String) -> String`
 - `pub fun RouteParamContext.Query(self, name: String) -> Option[String]`
 - `pub fun RouteParamContext.QueryOr(self, name: String, fallback: String) -> String`
+- `pub fun FastRouteParamContext.TraceId(self) -> String`
+- `pub fun FastRouteParamContext.TenantId(self) -> String`
+- `pub fun FastRouteParamContext.ClientIp(self) -> String`
+- `pub fun FastRouteParamContext.Actor(self) -> Option[tcore.Principal]`
+- `pub fun FastRouteParamContext.RemainingBudget(self) -> time.Duration`
+- `pub fun FastRouteParamContext.IsCanceled(self) -> Bool`
+- `pub fun FastRouteParamContext.Header(self, name: String) -> Option[String]`
+- `pub fun FastRouteParamContext.ClientMeta(self) -> tcore.ClientMeta`
+- `pub fun FastRouteParamContext.Param(self, name: String) -> Option[String]`
+- `pub fun FastRouteParamContext.ParamOr(self, name: String, fallback: String) -> String`
+- `pub fun FastRouteParamContext.Query(self, name: String) -> Option[String]`
+- `pub fun FastRouteParamContext.QueryOr(self, name: String, fallback: String) -> String`
 - `pub struct ArborApp { /* private fields */ }` — Explicit, zero-magic `arbor` application container.
 - `pub fun FormatSseFrame(eventName: String, id: String, data: String, retryMs: I64) -> Result[String,tcore.ArborError]` — Formats an SSE event safely via `grove.web.FormatSseEvent` (blocks CR/LF injection).
 - `pub fun SseHeartbeatFrame() -> String` — Returns the canonical 15-second SSE keep-alive heartbeat comment line.
@@ -913,11 +927,11 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborApp.RegisterErrorCode(self, spec: ErrorCodeSpec) -> Result[Unit,tcore.ArborError]` — Registers or overrides an API error code in the OpenAPI & `/_docs` RFC 9457 error catalog.
 - `pub fun ArborApp.Schemas(self) -> List[ApiSchemaSpec]` — Returns a snapshot copy of all registered OpenAPI schemas.
 - `pub fun ArborApp.ErrorCodes(self) -> List[ErrorCodeSpec]` — Returns a snapshot copy of all registered API error code descriptors.
-- `pub fun ArborApp.MarkReady(self)` — Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`).
+- `pub fun ArborApp.MarkReady(self)` — Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`) and freezes the
 - `pub fun ArborApp.BeginShutdown(self) -> I64` — Transitions lifecycle state to `Draining` (`/readyz` immediately flips to `503 Service Unavailable`).
 - `pub fun ArborApp.MarkStopped(self)` — Marks lifecycle state `Stopped` once all in-flight work has drained.
 - `pub fun ArborApp.Lifecycle(self) -> LifecycleState` — Returns the current lifecycle state (lock-free atomic load).
-- `pub fun ArborApp.InFlightCount(self) -> I64` — Returns the current number of active in-flight requests (lock-free atomic load).
+- `pub fun ArborApp.InFlightCount(self) -> I64` — Returns the current number of active in-flight requests (lock-free sharded load).
 - `pub fun ArborApp.Use(self, mw: ArborMiddleware)` — Appends an explicit global cross-cutting middleware executed in onion order (outermost first)
 - `pub fun ArborApp.ConfigureGovernance(self, policy: Option[tsec.PolicyEngine], audit: Option[dyn tsec.AuditSink])` — Attaches optional `PolicyEngine` and tamper-evident `AuditSink` governance used by
 - `pub fun ArborApp.GovernancePolicy(self) -> Option[tsec.PolicyEngine]` — Returns the configured `PolicyEngine`, if attached via `ConfigureGovernance`.
@@ -951,11 +965,12 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun CorsMiddleware(cfg: CorsConfig) -> ArborMiddleware` — Applies explicit CORS headers for origins matching `cfg.allowedOrigins` (`Vary: Origin`).
 - `pub fun AccessLogMiddleware(logger: tcore.ArborLogger, methodLabel: String, pathLabel: String) -> ArborMiddleware` — Emits one structured, automatically redacted NDJSON `AccessLogEntry` per request on `logger`'s `access` channel.
 - `pub struct FileResponseSpec { pub path: String pub offset: I64 pub count: I64 }` — Descriptor for a zero-copy file-backed HTTP response.
-- `pub struct ArborResponse { pub status: I64 pub contentType: String pub headers: Map[String,String] pub body: String pub sendFile: Option[FileResponseSpec] }` — Structured HTTP response produced by built-in `ArborApp` endpoints, handlers, and dispatchers.
+- `pub struct ArborResponse { pub status: I64 pub contentType: String pub headers: Map[String,String] pub body: String pub sendFile: Option[FileResponseSpec] pub useDefaultSecurityHeaders: Bool }` — Structured HTTP response produced by built-in `ArborApp` endpoints, handlers, and dispatchers.
 - `pub fun ArborResponse.Json(status: I64, body: String) -> ArborResponse` — Constructs a JSON response with `DefaultSecurityHeaders("", false)`.
 - `pub fun ArborResponse.Text(status: I64, body: String) -> ArborResponse` — Constructs a UTF-8 plain-text response with `DefaultSecurityHeaders("", false)`.
 - `pub fun ArborResponse.Html(status: I64, body: String, cspNonce: String, prodMode: Bool) -> ArborResponse` — Constructs an HTML response with strict CSP nonce security headers.
 - `pub fun ArborResponse.NoContent() -> ArborResponse` — Constructs a `204 No Content` response with default security headers.
+- `pub fun ArborResponse.Sse(body: String) -> ArborResponse` — Constructs a `200 OK` Server-Sent Events (`text/event-stream; charset=utf-8`) response
 - `pub fun ArborResponse.File(path: String, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Constructs a `200 OK` zero-copy file response for `path` with full `DefaultSecurityHeaders`.
 - `pub fun ArborResponse.FileRange(status: I64, path: String, offset: I64, count: I64, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Constructs a zero-copy file range response (`count < 0` streams from `offset` to EOF)
 - `pub fun ArborResponse.StaticFile(rootDir: String, requestSubPath: String, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Safely resolves `requestSubPath` inside `rootDir` (blocking traversal, encoded `..`,
@@ -964,9 +979,19 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborResponse.WithCacheControl(self, directive: String) -> ArborResponse` — Sets a safe `Cache-Control` response header.
 - `pub fun ArborResponse.WithAttachmentFilename(self, filename: String) -> ArborResponse` — Marks this response as an attachment download with RFC 5987 safe filename sanitization.
 - `pub fun ArborResponse.ToJson(self) -> String` — Serializes this `ArborResponse` to deterministic JSON for `DispatchJson` / Sans-IO host bridges.
+- `pub struct SseStream { /* private fields */ }` — Ergonomic Server-Sent Events (SSE) builder for AI/LLM token streaming and real-time feeds.
+- `pub fun SseStream.New() -> SseStream` — Creates an empty `SseStream` frame accumulator.
+- `pub fun SseStream.Send(self, eventName: String, id: String, data: String) -> Result[Unit,tcore.ArborError]` — Appends a named SSE event frame (`event:`, optional `id:`, `data:`) with CR/LF injection guards.
+- `pub fun SseStream.SendWithRetry(self, eventName: String, id: String, data: String, retryMs: I64) -> Result[Unit,tcore.ArborError]` — Appends an SSE event frame with an optional `retry:` reconnect hint in milliseconds.
+- `pub fun SseStream.SendData(self, data: String) -> Result[Unit,tcore.ArborError]` — Appends an unnamed `data:` SSE frame (ideal for OpenAI/LLM `data: {...}\n\n` delta streams).
+- `pub fun SseStream.SendJson(self, eventName: String, jsonPayload: String) -> Result[Unit,tcore.ArborError]` — Appends a named JSON event frame (`event: <name>\ndata: <json>\n\n`).
+- `pub fun SseStream.Heartbeat(self)` — Appends the canonical SSE keep-alive heartbeat comment (`: heartbeat\n\n`).
+- `pub fun SseStream.EventCount(self) -> I64` — Returns how many SSE event frames have been written to this stream.
+- `pub fun SseStream.Build(self) -> ArborResponse` — Materializes the accumulated frames as a `200 OK` `text/event-stream; charset=utf-8` `ArborResponse`.
 - `pub fun Text(body: String) -> ArborResponse` — Concise `200 OK` UTF-8 plain-text response shorthand (`arbor.Text("Hello!")`).
 - `pub fun Json(body: String) -> ArborResponse` — Concise `200 OK` JSON response shorthand (`arbor.Json(#"{"ok":true}"#)`).
 - `pub fun Html(body: String) -> ArborResponse` — Concise `200 OK` HTML response shorthand with `DefaultSecurityHeaders` (`arbor.Html("<h1>Hi</h1>")`).
+- `pub fun Sse(body: String) -> ArborResponse` — Concise `200 OK` SSE response shorthand (`arbor.Sse(frames)`).
 - `pub fun ValidateSendFilePath(rawPath: String) -> Result[String,tcore.ArborError]` — Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`
 - `pub fun ResolveSafeStaticPath(rootDir: String, requestSubPath: String) -> Result[String,tcore.ArborError]` — Resolves an untrusted static URL sub-path safely beneath `rootDir`.
 - `pub fun GuessMimeFromPath(path: String) -> String` — Infers a safe HTTP `Content-Type` from `path`'s extension (defaults to `application/octet-stream`).
@@ -981,6 +1006,8 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborApp.Put(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PUT` route (`ARBOR001` requires non-empty `policyName`).
 - `pub fun ArborApp.Patch(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PATCH` route (`ARBOR001` requires non-empty `policyName`).
 - `pub fun ArborApp.Delete(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `DELETE` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun ArborApp.StreamSse(self, path: String, policyName: String, handler: Func(dyn tcore.RequestContext,SseStream)->Result[Unit,tcore.ArborError]) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected Server-Sent Events (`text/event-stream`) route (`ARBOR001` enforced).
+- `pub fun ArborApp.StreamSsePublic(self, path: String, publicReason: String, handler: Func(dyn tcore.RequestContext,SseStream)->Result[Unit,tcore.ArborError]) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public Server-Sent Events (`text/event-stream`) route (`ARBOR001` enforced).
 - `pub fun RouteGroup.Use(self, mw: ArborMiddleware) -> RouteGroup` — Appends a middleware executed on every route registered through this group (outermost first).
 - `pub fun RouteGroup.Group(self, subPrefix: String, subModule: String) -> RouteGroup` — Creates a nested sub-group inheriting this group's prefix and middlewares.
 - `pub fun RouteGroup.Public(self, subPath: String, handler: Func(dyn tcore.RequestContext)->ArborResponse)` — Concise `GET` public route shorthand under this group's prefix (`ARBOR001`-compliant).
@@ -993,6 +1020,8 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun RouteGroup.Delete(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `DELETE` route under this group's prefix (`ARBOR001` enforced).
 - `pub fun RouteGroup.Ws(self, subPath: String, authMode: EndpointAuthMode, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port RFC 6455 WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
 - `pub fun RouteGroup.WsPublic(self, subPath: String, publicReason: String, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public single-port WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.StreamSse(self, subPath: String, policyName: String, handler: Func(dyn tcore.RequestContext,SseStream)->Result[Unit,tcore.ArborError]) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected SSE stream endpoint under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.StreamSsePublic(self, subPath: String, publicReason: String, handler: Func(dyn tcore.RequestContext,SseStream)->Result[Unit,tcore.ArborError]) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public SSE stream endpoint under this group's prefix (`ARBOR001` enforced).
 - `pub enum SdkAdapterKind { Fetch Uni Taro }` — Target HTTP transport adapter for `arbor sdk gen --lang ts --adapter <fetch|uni|taro>`.
 - `pub fun SdkAdapterKind.Eq(self, other: SdkAdapterKind) -> Bool`
 - `pub fun SdkAdapterKind.ToString(self) -> String`
@@ -1042,6 +1071,18 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun SmartHttpAdapter.Shutdown(var self)`
 - `pub fun SmartHttpAdapter.BoundPort(self) -> U16`
 - `pub fun SmartHttpAdapter.ActiveConnections(self) -> I64`
+- `pub fun SmartFastContext.TraceId(self) -> String`
+- `pub fun SmartFastContext.TenantId(self) -> String`
+- `pub fun SmartFastContext.ClientIp(self) -> String`
+- `pub fun SmartFastContext.Actor(self) -> Option[tcore.Principal]`
+- `pub fun SmartFastContext.RemainingBudget(self) -> time.Duration`
+- `pub fun SmartFastContext.IsCanceled(self) -> Bool`
+- `pub fun SmartFastContext.Header(self, name: String) -> Option[String]`
+- `pub fun SmartFastContext.ClientMeta(self) -> tcore.ClientMeta`
+- `pub fun SmartFastContext.Param(self, _name: String) -> Option[String]`
+- `pub fun SmartFastContext.ParamOr(self, _name: String, fallback: String) -> String`
+- `pub fun SmartFastContext.Query(self, _name: String) -> Option[String]`
+- `pub fun SmartFastContext.QueryOr(self, _name: String, fallback: String) -> String`
 - `pub struct SmartHttpArborHandler { /* private fields */ }` — Sans-IO `smart_http.HttpHandler` adapter bridging `ArborApp` routes and middlewares onto `smart-http`.
 - `pub fun SmartHttpArborHandler.New(app: ArborApp, requestBudget: time.Duration, authCodec: Option[dyn tsec.SessionTokenCodec], sessionCookieName: String, csrfCookieName: String) -> Result[SmartHttpArborHandler,tcore.ArborError]` — Builds a Sans-IO `SmartHttpArborHandler` for `app`.
 - `pub fun SmartHttpArborHandler.WsUpgradeCount(self) -> I64` — Returns how many connections upgraded to RFC 6455 WebSocket on this port.
@@ -1049,10 +1090,22 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun SmartHttpArborHandler.AuthDispatchCount(self) -> I64` — Returns how many requests executed through `ArborRequestContext` and optional dual-track auth.
 - `pub fun SmartHttpArborHandler.SendFileCount(self) -> I64` — Returns how many file responses streamed through `smart-http` zero-copy `SendFile`.
 - `pub fun SmartHttpArborHandler.AsHandlerFn(self) -> smart_http.HttpHandlerFn` — Converts this handler into a `smart_http.HttpHandlerFn` closure (composable with `smart_http.ApplyMiddlewares`).
-- `pub fun SmartHttpArborHandler.ServeHttp(self, var ctx: smart_http.RequestCtx)` — Dispatches `ctx` onto `ArborApp`, executing `/healthz` and `/readyz` on a zero-context fast path
+- `pub fun SmartHttpArborHandler.ServeHttp(self, var ctx: smart_http.RequestCtx)` — Dispatches `ctx` onto `ArborApp`, executing `/healthz` and `/readyz` on a zero-context fast path,
 - `pub struct StdHttpServerOptions { pub maxKeepAliveRequests: I64 pub readTimeout: time.Duration pub writeTimeout: time.Duration pub maxHeaderBytes: I64 pub maxBodyBytes: I64 pub requestBudget: time.Duration pub authCodec: Option[dyn tsec.SessionTokenCodec] pub sessionCookieName: String pub csrfCookieName: String }` — Configuration for `StdHttpAdapter` (`std.http.Server` fallback).
 - `pub fun StdHttpServerOptions.Default() -> StdHttpServerOptions` — Returns default `std.http` adapter options with unlimited keep-alive (`maxKeepAliveRequests = 0`).
 - `pub fun BuildStdServerConfig(opts: StdHttpServerOptions) -> http.ServerConfig` [HAS_NET] — Builds a `std.http.ServerConfig` with explicit `maxKeepAliveRequests` (`0` by default).
+- `pub fun StdFastContext.TraceId(self) -> String`
+- `pub fun StdFastContext.TenantId(self) -> String`
+- `pub fun StdFastContext.ClientIp(self) -> String`
+- `pub fun StdFastContext.Actor(self) -> Option[tcore.Principal]`
+- `pub fun StdFastContext.RemainingBudget(self) -> time.Duration`
+- `pub fun StdFastContext.IsCanceled(self) -> Bool`
+- `pub fun StdFastContext.Header(self, name: String) -> Option[String]`
+- `pub fun StdFastContext.ClientMeta(self) -> tcore.ClientMeta`
+- `pub fun StdFastContext.Param(self, _name: String) -> Option[String]`
+- `pub fun StdFastContext.ParamOr(self, _name: String, fallback: String) -> String`
+- `pub fun StdFastContext.Query(self, _name: String) -> Option[String]`
+- `pub fun StdFastContext.QueryOr(self, _name: String, fallback: String) -> String`
 - `pub struct StdHttpAdapter { /* private fields */ }` — HTTP/1.1 `std.http` server adapter bridging `ArborApp` with fast-path `/healthz` & `/readyz`
 - `pub fun StdHttpAdapter.New(app: ArborApp, opts: StdHttpServerOptions) -> Result[StdHttpAdapter,tcore.ArborError]` — Creates a `StdHttpAdapter` backed by `app` and `opts`.
 - `pub fun StdHttpAdapter.ServerConfig(self) -> http.ServerConfig` — Returns the effective `std.http.ServerConfig` (explicitly enforcing `maxKeepAliveRequests`).

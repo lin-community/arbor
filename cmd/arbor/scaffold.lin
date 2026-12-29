@@ -91,7 +91,7 @@ fun ScaffoldProject(
 	var linToml = "[package]\n" + "name = \"" + pkgName + "\"\n" + #"version = "0.1.0"\#n"# +
 		#"lin = ">=0.22.0-rc.1"\#n"# + #"entry = "app"\#n"# + #"license = "Apache-2.0"\#n\#n"# +
 		"[dependencies]\n" +
-		#"arbor = { pkg = "lin-community/arbor", version = ">=0.4.0", features = "# + featExpr +
+		#"arbor = { pkg = "lin-community/arbor", version = ">=0.4.1", features = "# + featExpr +
 		" }\n" + #"db = { pkg = "lin-community/db", version = ">=0.2.0" }\#n"# +
 		#"sql_builder = { pkg = "lin-community/sql-builder", version = ">=0.1.2" }\#n"# +
 		#"migrate = { pkg = "lin-community/migrate", version = ">=0.1.0" }\#n"# +

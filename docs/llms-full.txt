@@ -1,0 +1,226 @@
+# arbor 0.4.1 — Complete AI-Native Cookbook (`llms-full.txt`)
+
+> Zero-hallucination, copy-paste-ready reference for `lin-community/arbor` (`v0.4.1`, `Lin >= 0.22.0-rc.1`).
+> Every API below maps verbatim to verified exports in `arbor/src/`.
+
+## 0. Lin Language Guardrails (Never Hallucinate)
+- Declare functions with `fun`, bindings with `let` / `var`, methods with `def Type { ... }`, trait impls with `def Type: Trait { ... }`.
+- `Result[T, E]` is `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate with **prefix** `try expr` (NEVER postfix `?`).
+- `Option[T]` is `?T` with `.Some(v)` / `.None`. Coalesce with `opt ?? fallback`.
+- Inline struct literals separate fields with `;` (or newlines), NEVER `,`: `RouteMeta{ method: "GET"; path: "/ping" }`.
+- Loops use `for cond { ... }` or `for k, v in map { ... }` (NO `while` keyword).
+- Raw strings: `#"{"ok":true}"#`.
+
+## 1. Install & Feature Presets (`lin.toml`)
+```toml
+[package]
+name = "hello-app"
+version = "0.1.0"
+lin = ">=0.22.0-rc.1"
+entry = "src"
+
+[dependencies]
+arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
+# Optional presets:
+# features = ["starter", "lego"]   # + validator, captcha, authz, webhook, queue, i18n, report
+# features = ["pro"]               # + redis, s3, otel, ck, jobs, ai, kb, smtp, micro
+# features = ["gov-pqc"]           # + mlps3, gm-tlcp, pqc-hybrid
+# features = []                    # minimal core (0 optional deps, native + wasm32-wasi)
+```
+
+## 2. 6-Line Hello World (`SmartHttpAdapter`, lock-free dispatch, `ka=0`, `SIGINT`/`SIGTERM`)
+```lin
+import arbor
+
+fun Main() {
+	let app = arbor.New()
+	app.Public("/hello/:name") { ctx =>
+		arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
+	}
+	app.Listen(8080)
+}
+```
+- Built-in endpoints active automatically: `GET /healthz`, `GET /readyz`, `GET /metrics`, `GET /openapi.json`, `GET /_docs` (dev; `404` by default in prod).
+- Every `arbor.Text`, `arbor.Json`, `arbor.Html`, and `arbor.Sse` response automatically emits all 5 default security headers (`Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`) with zero per-response header-map allocation.
+
+## 3. Route Groups, Explicit Onion Middleware & ARBOR001 Guardrail
+`ARBOR001` is enforced fail-closed at route registration:
+- Protected routes (`app.Get`/`Post`/`Put`/`Patch`/`Delete`, `group.*`) MUST declare a non-empty `policyName`.
+- Public mutation routes (`app.PostPublic`, `app.PublicPost`) MUST declare a non-empty `publicReason`.
+
+```lin
+import arbor
+
+fun MountOrders(app: arbor.ArborApp) -> Unit ! arbor.ArborError {
+	app.Use(arbor.RequestTimingMiddleware())
+	app.Use(arbor.CorsMiddleware(arbor.CorsConfig{
+		allowedOrigins: ["https://app.example.com"]
+		allowCredentials: true
+	}))
+
+	let orders = app.Group("/api/v1/orders", "orders")
+	try orders.Get("", "orders:read") { ctx, _body =>
+		let page = ctx.QueryOr("page", "1")
+		.Ok(arbor.Json(#"{"page":""# + page + "\"}") )
+	}
+	try orders.Get("/:id", "orders:read") { ctx, _body =>
+		let id = ctx.Param("id") ?? ""
+		.Ok(arbor.Json(#"{"id":""# + id + #"","trace_id":""# + ctx.TraceId() + "\"}"))
+	}
+	try orders.Post("", "orders:write") { ctx, body =>
+		let actor = match ctx.Actor() {
+			.Some(p) => p.subjectId
+			.None => return .Err(arbor.ArborError.Unauthorized("AUTH_REQUIRED", "sign in required"))
+		}
+		.Ok(arbor.ArborResponse.Json(201, #"{"actor":""# + actor + #"","bytes":"# + body.Len().ToString() + "}"))
+	}
+	.Ok(.())
+}
+```
+
+## 4. Database, Multi-Tenant `RecordMeta`, `@Embed` Migrations & Outbox
+```lin
+import migrate
+import arbor.core as tcore
+import arbor.data as tdata
+
+// Standard multi-tenant + soft-delete + optimistic-lock columns for LinDB/PG/MySQL/SQLite:
+let baseSql = tcore.BaseColumnsSql(migrate.SqlDialect.Postgres)
+let idxSql = try tcore.UniqueActiveIndexSql("orders", "order_no")
+let meta = tcore.NewRecordMeta("tenant_alpha", "usr_1", 1735000000000)
+
+// Transactional Outbox + DLQ DDL:
+let outboxDdl = tdata.OutboxTableDdl()
+let dlqDdl = tdata.OutboxDlqTableDdl()
+let job = tdata.JobEnvelope{
+	topic: "orders.created"
+	tenantId: meta.tenantId
+	payloadJson: #"{"order_no":"ORD-1001"}"#
+	idempotencyKey: "ord-1001"
+}
+```
+Always use parameterized `sql_builder` queries (never string-concatenate SQL — enforced by `ARBOR002`).
+
+## 5. Single-Port 4-in-1 Server (HTTP + WebSocket + SSE + MCP on ONE `:8080` Port)
+```lin
+import dep_mcp as mcp
+import std.json
+import arbor
+
+fun MountRealtimeAndAi(app: arbor.ArborApp) -> Unit ! arbor.ArborError {
+	// 1. Ergonomic AI-native SSE stream (`text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`)
+	try app.StreamSsePublic("/ai/stream", "public AI token stream") { _ctx, sse =>
+		try sse.SendJson("delta", #"{"token":"Hello "}"#)
+		try sse.SendJson("delta", #"{"token":"Lin!"}"#)
+		try sse.SendData("[DONE]")
+		sse.Heartbeat()
+		.Ok(.())
+	}
+
+	// 2. Single-port RFC 6455 WebSocket (auth + PolicyEngine + AuditChain enforced BEFORE 101 Switching Protocols!)
+	try app.Ws("/ws/chat/:room", .Policy("ws:chat")) { sess, ev =>
+		let room = sess.Context().ParamOr("room", "lobby")
+		match ev {
+			.Text(msg) => {
+				_ = sess.SendText("[" + room + "] " + msg)
+			}
+			_ => {}
+		}
+	}
+
+	// 3. Single-port MCP Streamable HTTP / JSON-RPC 2.0 + SSE tool server
+	let mcpSrv = mcp.McpServer.New(
+		mcp.Implementation{ name: "orders-mcp"; version: "0.4.1" },
+		mcp.McpLimits.Default(),
+	)
+	try mcpSrv.RegisterTool(mcp.ToolDef{
+		name: "sum"
+		description: "Add two integers"
+		inputSchema: #"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#
+	}) { args =>
+		let a = args.GetInt("a") ?? 0
+		let b = args.GetInt("b") ?? 0
+		.Ok(mcp.ToolResult.Text((a + b).ToString()))
+	}
+	try app.MountMcp("/mcp", mcpSrv, .Policy("mcp:invoke"))
+	.Ok(.())
+}
+```
+
+## 6. Compile-Time Zero-Reflection `@Controller` + `std.gen`
+```lin
+import arbor
+
+@arbor.Controller(prefix: "/api/v1/items", moduleName: "items")
+struct ItemsCtrl {}
+
+def ItemsCtrl {
+	@arbor.Get("/:id")
+	@arbor.Policy("items:read")
+	pub fun Get(self, ctx: dyn arbor.RequestContext, _body: String) -> arbor.ArborResponse ! arbor.ArborError {
+		let id = ctx.ParamOr("id", "")
+		.Ok(arbor.Json(#"{"id":""# + id + "\"}"))
+	}
+}
+```
+Run `ArborGen.GenerateFromSnapshot(...)` at build time to emit zero-reflection `RegisterGeneratedRoutes` and fail the build on any missing `@Policy`/`@Public` (`ARBOR001`).
+
+## 7. Zero-Copy `SendFile`, `@Embed` SPA & Production `SmartHttpAdapter`
+```lin
+import core.embed
+import std.time
+import arbor
+
+@Embed("web/dist/**/*")
+const SPA_FS: embed.Fs
+
+fun StartProdServer() -> Unit ! arbor.ArborError {
+	var cfg = arbor.ArborConfig.Default()
+	cfg.memoryLimitBytes = try arbor.ParseMemoryLimitBytes("512MiB")
+	let app = try arbor.ArborApp.New(cfg)
+	try app.RegisterStaticDir("/assets", "public/assets", "public, max-age=3600")
+	try app.RegisterEmbeddedDir("/ui", SPA_FS, arbor.EmbeddedMountOptions.Spa("web/dist"))
+	app.Public("/ping") { _ctx => arbor.Text("Hello, World!") }
+	app.MarkReady()
+
+	var adapter = try arbor.SmartHttpAdapter.New(app, arbor.SmartHttpAdapterConfig.Default())
+	if let .Err(e) = adapter.Listen("0.0.0.0", 8080u16) {
+		return .Err(arbor.ArborError.Internal("LISTEN_FAILED", e.ToString()))
+	}
+	_ = adapter.ServeUntilShutdown(time.Duration.FromSeconds(30))
+	.Ok(.())
+}
+```
+
+## 8. Dual-Track Stateless Auth, `PolicyEngine` & `AuditChain`
+```lin
+import std.time
+import arbor.core as tcore
+import arbor.security as tsec
+
+let profile = try tsec.StandardProfile.FromMasterSecret("kid-1", masterSecret)
+let codec = try tsec.StatelessTokenCodec.New(profile, "kid-1", "my-svc", 900, 604800)
+let policy = tsec.PolicyEngine.New(true) // MLPS3 Three-Officer separation enabled
+policy.Grant("editor", "orders", "create", false)
+let audit = tsec.AuditChain.New(profile, "kid-1")
+
+// Wire unified governance onto ArborApp + SmartHttpAdapter:
+app.ConfigureGovernance(.Some(policy), .Some(audit))
+var sCfg = arbor.SmartHttpAdapterConfig.Default()
+sCfg.authCodec = .Some(codec)
+```
+
+## 9. CLI & Static Guardrails (`ARBOR001`–`ARBOR010`)
+```sh
+arbor new hello-app --preset starter --ui html --db lindb
+arbor g module orders --fields code:string,amount_cents:i64
+arbor check --strict --target server .
+arbor db check-rolling .
+arbor docs gen --out docs/generated --check .
+arbor sdk gen --lang ts --adapter fetch
+arbor compliance check --profile mlps3 --format sarif .
+```
+- `ARBOR001`: Mutation routes MUST declare `policyName` or explicit `isPublic: true` + `publicReason`.
+- `ARBOR002`: No dynamic SQL concatenation in `Query`/`Exec`; use parameterized `sql_builder`.
+- `ARBOR003`–`ARBOR005`: Multi-tenant scoping, N+1 loop checks, 8 security regression tests per module.
+- `ARBOR006`–`ARBOR010`: External `arbor.toml` (never `@Embed`), clean `handler -> service -> repo` boundaries, `7+1` vertical-slice file whitelist, and line/naming ceilings.

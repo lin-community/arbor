@@ -37,6 +37,112 @@ internal fun NewRouteTrieNode() -> ^RouteTrieNode {
 	}
 }
 
+/// Deep-clones a `RouteTrieNode` subtree for copy-on-write immutable route snapshots.
+internal fun CloneRouteTrie(node: ^RouteTrieNode) -> ^RouteTrieNode {
+	let sc = Map[String, ^RouteTrieNode].New()
+	for k, v in (*node).staticChildren {
+		sc.Set(k, CloneRouteTrie(v))
+	}
+	let pc: ?^RouteTrieNode = match (*node).paramChild {
+		.Some(c) => .Some(CloneRouteTrie(c))
+		.None => .None
+	}
+	let wc: ?^RouteTrieNode = match (*node).wildcardChild {
+		.Some(c) => .Some(CloneRouteTrie(c))
+		.None => .None
+	}
+	let hs = Map[String, ArborHandler].New()
+	for m, h in (*node).handlers {
+		hs.Set(m, h)
+	}
+	box RouteTrieNode{
+		staticChildren: sc
+		paramChild: pc
+		paramName: (*node).paramName
+		wildcardChild: wc
+		wildcardName: (*node).wildcardName
+		handlers: hs
+	}
+}
+
+/// Compact inline route parameter store avoiding `Map` allocation on 1–2 param routes (`:id`, `:org/:id`).
+internal struct MatchedRouteParams {
+	count: I64 = 0
+	k0: String = ""
+	v0: String = ""
+	k1: String = ""
+	v1: String = ""
+	extra: ?Map[String, String] = .None
+}
+
+def MatchedRouteParams {
+	internal fun Get(self, name: String) -> ?String {
+		if self.count >= 1 && self.k0 == name {
+			return .Some(self.v0)
+		}
+		if self.count >= 2 && self.k1 == name {
+			return .Some(self.v1)
+		}
+		if let .Some(m) = self.extra {
+			return m.Get(name)
+		}
+		.None
+	}
+
+	internal fun Push(var self, name: String, value: String) {
+		if self.count == 0 {
+			self.k0 = name
+			self.v0 = value
+			self.count = 1
+			return
+		}
+		if self.count == 1 {
+			self.k1 = name
+			self.v1 = value
+			self.count = 2
+			return
+		}
+		match self.extra {
+			.Some(m) => {
+				m.Set(name, value)
+			}
+			.None => {
+				let m = Map[String, String].New()
+				m.Set(name, value)
+				self.extra = .Some(m)
+			}
+		}
+		self.count += 1
+	}
+
+	internal fun PopTo(var self, prevCount: I64, name: String) {
+		if prevCount == 0 {
+			self.k0 = ""
+			self.v0 = ""
+			self.count = 0
+			return
+		}
+		if prevCount == 1 {
+			self.k1 = ""
+			self.v1 = ""
+			self.count = 1
+			return
+		}
+		if let .Some(m) = self.extra {
+			_ = m.Delete(name)
+		}
+		self.count = prevCount
+	}
+}
+
+/// Zero-allocation fast path when a path segment contains no percent-encoding (`%`).
+fun DecodeParamSegment(seg: String) -> String {
+	if tcore.FindByteIndex(seg, b'%') < 0 {
+		return seg
+	}
+	tcore.DecodeQueryComponent(seg, false)
+}
+
 fun IsValidRouteParamIdent(name: String) -> Bool {
 	let bs = name.Bytes()
 	if bs.Len() == 0 || bs.Len() > 64 {
@@ -268,36 +374,63 @@ internal fun InsertRouteTrie(
 	.Ok(.())
 }
 
-/// Matches `cleanPath` against `root` for `method` with strict `static > :param > *wildcard` priority
-/// and backtracking across overlapping branches.
+/// Matches `cleanPath` against `root` for `method` with strict `static > :param > *wildcard` priority,
+/// zero-`Split` byte-offset scanning, and inline 1–2 param slots (0 `Map` / `List` allocs on typical `:id` routes).
 internal fun MatchRouteTrie(
 	root: ^RouteTrieNode,
 	method: String,
 	cleanPath: String,
-) -> ?struct(ArborHandler, Map[String, String]) {
-	let parts = SplitRouteSegments(cleanPath)
-	let params = Map[String, String].New()
-	match MatchRouteTrieRec(root, method, parts, 0, params) {
+) -> ?struct(ArborHandler, MatchedRouteParams) {
+	let n = cleanPath.Len()
+	let start = if n > 0 && cleanPath.ByteAt(0) == b'/' {
+		1
+	} else {
+		0
+	}
+	var params = MatchedRouteParams{}
+	match MatchRouteTrieSpan(root, method, cleanPath, start, n, var params) {
 		.Some(h) => .Some(.(h, params))
 		.None => .None
 	}
 }
 
-fun MatchRouteTrieRec(
+fun MatchRouteTrieSpan(
 	node: ^RouteTrieNode,
 	method: String,
-	parts: List[String],
-	idx: I64,
-	params: Map[String, String],
+	path: String,
+	pos: I64,
+	n: I64,
+	var params: MatchedRouteParams,
 ) -> ?ArborHandler {
-	if idx == parts.Len() {
+	if pos >= n {
 		return (*node).handlers.Get(method)
 	}
-	let seg = parts[idx]
+	var slash = pos
+	for slash < n && path.ByteAt(slash) != b'/' {
+		slash += 1
+	}
+	let seg = path.Slice(pos, slash)
+	let hasMore = slash < n
+	let nextPos = if hasMore { slash + 1 } else { n }
+
+	// Handle trailing slash (e.g. "/a/b/" has a trailing empty segment matching SplitRouteSegments).
+	let endAtTrailingEmpty = hasMore && nextPos == n
 
 	// 1. Highest priority: exact static child match.
 	if let .Some(sc) = (*node).staticChildren.Get(seg) {
-		if let .Some(h) = MatchRouteTrieRec(sc, method, parts, idx + 1, params) {
+		if endAtTrailingEmpty {
+			if let .Some(emptyChild) = (*sc).staticChildren.Get("") {
+				if let .Some(h) = (*emptyChild).handlers.Get(method) {
+					return .Some(h)
+				}
+			}
+			if let .Some(wc) = (*sc).wildcardChild {
+				if let .Some(h) = (*wc).handlers.Get(method) {
+					params.Push((*sc).wildcardName, "")
+					return .Some(h)
+				}
+			}
+		} else if let .Some(h) = MatchRouteTrieSpan(sc, method, path, nextPos, n, var params) {
 			return .Some(h)
 		}
 	}
@@ -306,28 +439,47 @@ fun MatchRouteTrieRec(
 	if seg.Len() > 0 {
 		if let .Some(pc) = (*node).paramChild {
 			let pName = (*node).paramName
-			let decoded = tcore.DecodeQueryComponent(seg, false)
-			params.Set(pName, decoded)
-			if let .Some(h) = MatchRouteTrieRec(pc, method, parts, idx + 1, params) {
+			let prevCount = params.count
+			params.Push(pName, DecodeParamSegment(seg))
+			if endAtTrailingEmpty {
+				if let .Some(emptyChild) = (*pc).staticChildren.Get("") {
+					if let .Some(h) = (*emptyChild).handlers.Get(method) {
+						return .Some(h)
+					}
+				}
+				if let .Some(wc) = (*pc).wildcardChild {
+					if let .Some(h) = (*wc).handlers.Get(method) {
+						params.Push((*pc).wildcardName, "")
+						return .Some(h)
+					}
+				}
+			} else if let .Some(h) = MatchRouteTrieSpan(pc, method, path, nextPos, n, var params) {
 				return .Some(h)
 			}
-			_ = params.Delete(pName)
+			params.PopTo(prevCount, pName)
 		}
 	}
 
-	// 3. Lowest priority: `*wildcard` catch-all consuming all remaining segments (`parts[idx..]`).
+	// 3. Lowest priority: `*wildcard` catch-all consuming all remaining segments (`path[pos..n]`).
 	if let .Some(wc) = (*node).wildcardChild {
 		if let .Some(h) = (*wc).handlers.Get(method) {
-			let sb = StringBuilder.WithCapacity(32)
-			var k = idx
-			for k < parts.Len() {
-				if k > idx {
-					sb.AppendByte(b'/')
+			let rest = path.Slice(pos, n)
+			let decoded = if tcore.FindByteIndex(rest, b'%') < 0 {
+				rest
+			} else {
+				let parts = rest.Split("/")
+				let sb = StringBuilder.WithCapacity(rest.Len())
+				var k: I64 = 0
+				for k < parts.Len() {
+					if k > 0 {
+						sb.AppendByte(b'/')
+					}
+					sb.Append(tcore.DecodeQueryComponent(parts[k], false))
+					k += 1
 				}
-				sb.Append(tcore.DecodeQueryComponent(parts[k], false))
-				k += 1
+				sb.Build()
 			}
-			params.Set((*node).wildcardName, sb.Build())
+			params.Push((*node).wildcardName, decoded)
 			return .Some(h)
 		}
 	}
@@ -343,7 +495,7 @@ internal fun CollectTrieAllowedMethods(root: ^RouteTrieNode, cleanPath: String, 
 
 fun CollectTrieMethodsRec(node: ^RouteTrieNode, parts: List[String], idx: I64, out: Map[String, Bool]) {
 	if idx == parts.Len() {
-		for m in (*node).handlers.Keys() {
+		for m, _ in (*node).handlers {
 			out.Set(m, true)
 			if m == "GET" {
 				out.Set("HEAD", true)
@@ -361,7 +513,7 @@ fun CollectTrieMethodsRec(node: ^RouteTrieNode, parts: List[String], idx: I64, o
 		}
 	}
 	if let .Some(wc) = (*node).wildcardChild {
-		for m in (*wc).handlers.Keys() {
+		for m, _ in (*wc).handlers {
 			out.Set(m, true)
 			if m == "GET" {
 				out.Set("HEAD", true)

@@ -274,7 +274,11 @@ def SmartHttpAdapter {
 			baseFn
 		}
 		var srv = smart_http.SmartHttpServer.New(self.cfg.httpConfig, finalFn)
-		srv = AttachArborWsBridge(self.handler.WsBridge(), srv, self.userUpgradeCb, self.userFrameCb)
+		// Attach SwitchableProtocol WebSocket bridge ONLY when WS routes or user upgrade/frame hooks are registered,
+		// keeping pure-HTTP servers on smart-http's zero-lock per-connection HTTP/1.1 fast path!
+		if self.app.WsRoutes().Len() > 0 || self.userUpgradeCb.IsSome() || self.userFrameCb.IsSome() {
+			srv = AttachArborWsBridge(self.handler.WsBridge(), srv, self.userUpgradeCb, self.userFrameCb)
+		}
 		var i: I64 = 0
 		for i < self.customizers.Len() {
 			let f = self.customizers[i]

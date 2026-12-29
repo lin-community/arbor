@@ -1,6 +1,5 @@
 //! Explicit zero-magic `ArborApp` router/registry, cursor pagination, health/ready/metrics/openapi/client-meta/SSE, graceful shutdown, and Dev Toolbar.
 
-import core.atomic
 import core.embed
 import arbor.core as tcore
 import arbor.security as tsec
@@ -215,6 +214,78 @@ def RouteParamContext: tcore.RequestContext {
 	}
 }
 
+struct FastRouteParamContext {
+	inner: dyn tcore.RequestContext
+	params: ?MatchedRouteParams
+	query: ?Map[String, String]
+}
+
+def FastRouteParamContext: tcore.RequestContext {
+	pub fun TraceId(self) -> String {
+		self.inner.TraceId()
+	}
+
+	pub fun TenantId(self) -> String {
+		self.inner.TenantId()
+	}
+
+	pub fun ClientIp(self) -> String {
+		self.inner.ClientIp()
+	}
+
+	pub fun Actor(self) -> ?tcore.Principal {
+		self.inner.Actor()
+	}
+
+	pub fun RemainingBudget(self) -> time.Duration {
+		self.inner.RemainingBudget()
+	}
+
+	pub fun IsCanceled(self) -> Bool {
+		self.inner.IsCanceled()
+	}
+
+	pub fun Header(self, name: String) -> ?String {
+		self.inner.Header(name)
+	}
+
+	pub fun ClientMeta(self) -> tcore.ClientMeta {
+		self.inner.ClientMeta()
+	}
+
+	pub fun Param(self, name: String) -> ?String {
+		if let .Some(ps) = self.params {
+			if let .Some(v) = ps.Get(name) {
+				return .Some(v)
+			}
+		}
+		self.inner.Param(name)
+	}
+
+	pub fun ParamOr(self, name: String, fallback: String) -> String {
+		match self.Param(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
+		}
+	}
+
+	pub fun Query(self, name: String) -> ?String {
+		if let .Some(m) = self.query {
+			if let .Some(v) = m.Get(name) {
+				return .Some(v)
+			}
+		}
+		self.inner.Query(name)
+	}
+
+	pub fun QueryOr(self, name: String, fallback: String) -> String {
+		match self.Query(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
+		}
+	}
+}
+
 struct StaticDirMount {
 	prefix: String
 	prefixSlash: String
@@ -264,6 +335,126 @@ fun NormalizeHttpMethod(method: String) -> String {
 	method.ToAsciiUpper()
 }
 
+const MAX_ROUTE_SNAPSHOTS: I64 = 256
+
+/// Immutable read-only routing snapshot published atomically for 100% lock-free request dispatch.
+struct ArborRouteSnapshot {
+	getRoutes: Map[String, ArborHandler]
+	postRoutes: Map[String, ArborHandler]
+	putRoutes: Map[String, ArborHandler]
+	patchRoutes: Map[String, ArborHandler]
+	deleteRoutes: Map[String, ArborHandler]
+	otherRoutes: Map[String, ArborHandler]
+	routeTrie: ^RouteTrieNode
+	hasTrieRoutes: Bool
+	globalMiddlewares: List[ArborMiddleware]
+	hasGlobalMiddlewares: Bool
+	staticDirs: List[StaticDirMount]
+	hasStaticDirs: Bool
+	embeddedDirs: List[EmbeddedDirMount]
+	hasEmbeddedDirs: Bool
+	installWizard: ?dyn InstallRouteHandler
+	apiDocsConfig: ApiDocsConfig
+}
+
+fun CloneHandlerMap(src: Map[String, ArborHandler]) -> Map[String, ArborHandler] {
+	let out = Map[String, ArborHandler].New()
+	for k, v in src {
+		out.Set(k, v)
+	}
+	out
+}
+
+fun CloneMiddlewares(src: List[ArborMiddleware]) -> List[ArborMiddleware] {
+	let out = List[ArborMiddleware].WithCapacity(src.Len())
+	var i: I64 = 0
+	for i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+fun CloneStaticDirs(src: List[StaticDirMount]) -> List[StaticDirMount] {
+	let out = List[StaticDirMount].WithCapacity(src.Len())
+	var i: I64 = 0
+	for i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+fun CloneEmbeddedDirs(src: List[EmbeddedDirMount]) -> List[EmbeddedDirMount] {
+	let out = List[EmbeddedDirMount].WithCapacity(src.Len())
+	var i: I64 = 0
+	for i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+/// Must be called under `self.lock` BEFORE mutating any route/middleware/static/embedded collection.
+/// Copy-on-write detaches the builder collections if a published immutable snapshot shares them,
+/// guaranteeing zero data races with concurrent lock-free readers (`--race` clean).
+fun EnsureWritableRouteState(st: ^ArborAppState) {
+	if !(*st).snapCowDetach {
+		return
+	}
+	(*st).getRoutes = CloneHandlerMap((*st).getRoutes)
+	(*st).postRoutes = CloneHandlerMap((*st).postRoutes)
+	(*st).putRoutes = CloneHandlerMap((*st).putRoutes)
+	(*st).patchRoutes = CloneHandlerMap((*st).patchRoutes)
+	(*st).deleteRoutes = CloneHandlerMap((*st).deleteRoutes)
+	(*st).otherRoutes = CloneHandlerMap((*st).otherRoutes)
+	(*st).routeTrie = CloneRouteTrie((*st).routeTrie)
+	(*st).globalMiddlewares = CloneMiddlewares((*st).globalMiddlewares)
+	(*st).staticDirs = CloneStaticDirs((*st).staticDirs)
+	(*st).embeddedDirs = CloneEmbeddedDirs((*st).embeddedDirs)
+	(*st).snapCowDetach = false
+}
+
+/// Must be called under `self.lock`. Builds and publishes an immutable `ArborRouteSnapshot`
+/// into a fresh never-before-read slot and releases it via `activeSnapIdx.val.Store(slot)`.
+fun PublishSnapshotLocked(st: ^ArborAppState) -> ^ArborRouteSnapshot {
+	let snap = box ArborRouteSnapshot{
+		getRoutes: (*st).getRoutes
+		postRoutes: (*st).postRoutes
+		putRoutes: (*st).putRoutes
+		patchRoutes: (*st).patchRoutes
+		deleteRoutes: (*st).deleteRoutes
+		otherRoutes: (*st).otherRoutes
+		routeTrie: (*st).routeTrie
+		hasTrieRoutes: (*st).hasTrieRoutes
+		globalMiddlewares: (*st).globalMiddlewares
+		hasGlobalMiddlewares: (*st).globalMiddlewares.Len() > 0
+		staticDirs: (*st).staticDirs
+		hasStaticDirs: (*st).staticDirs.Len() > 0
+		embeddedDirs: (*st).embeddedDirs
+		hasEmbeddedDirs: (*st).embeddedDirs.Len() > 0
+		installWizard: (*st).installWizard
+		apiDocsConfig: (*st).apiDocsConfig
+	}
+	(*st).snapCowDetach = true
+	let slot = (*st).nextSnapSlot
+	if slot < MAX_ROUTE_SNAPSHOTS {
+		(*st).snapSlots.Set(slot, .Some(snap))
+		(*st).nextSnapSlot = slot + 1
+		(*(*st).activeSnapIdx).val.Store(slot)
+	} else {
+		(*(*st).activeSnapIdx).val.Store(-1)
+	}
+	snap
+}
+
+/// Marks the active snapshot dirty (called under `self.lock` after a startup or post-publish mutation).
+fun RefreshSnapshotAfterMutationLocked(st: ^ArborAppState) {
+	if (*(*st).activeSnapIdx).val.Load() >= 0 {
+		_ = PublishSnapshotLocked(st)
+	}
+}
+
 struct ArborAppState {
 	config: tcore.ArborConfig
 	proxyResolver: tcore.TrustedProxyResolver
@@ -287,9 +478,13 @@ struct ArborAppState {
 	errorCodes: List[ErrorCodeSpec]
 	apiDocsConfig: ApiDocsConfig
 	installWizard: ?dyn InstallRouteHandler
-	lifecycleAtomic: ^atomic.I64
-	inFlightAtomic: ^atomic.I64
-	reqTotalAtomic: ^atomic.I64
+	activeSnapIdx: ^PaddedAtomicI64
+	snapSlots: List[?^ArborRouteSnapshot]
+	nextSnapSlot: I64
+	snapCowDetach: Bool
+	lifecycleAtomic: ^PaddedAtomicI64
+	inFlightShards: ShardedCounter
+	reqTotalShards: ShardedCounter
 	reqSyncedTotal: I64
 	metrics: prometheus.Registry
 	reqCounter: ?prometheus.Counter
@@ -363,6 +558,12 @@ def ArborApp {
 			.Ok(g) => .Some(g)
 			.Err(_) => .None
 		}
+		let snapSlots = List[?^ArborRouteSnapshot].WithCapacity(MAX_ROUTE_SNAPSHOTS)
+		var si: I64 = 0
+		for si < MAX_ROUTE_SNAPSHOTS {
+			snapSlots.Push(.None)
+			si += 1
+		}
 		let st = box ArborAppState{
 			config: cfg
 			proxyResolver: resolver
@@ -389,9 +590,13 @@ def ArborApp {
 				requireAdminInProd: cfg.apiDocsRequireAdmin
 			}
 			installWizard: .None
-			lifecycleAtomic: box atomic.I64.New(LIFECYCLE_STARTING)
-			inFlightAtomic: box atomic.I64.New(0)
-			reqTotalAtomic: box atomic.I64.New(0)
+			activeSnapIdx: NewPaddedAtomicI64(-1)
+			snapSlots: snapSlots
+			nextSnapSlot: 0
+			snapCowDetach: false
+			lifecycleAtomic: NewPaddedAtomicI64(LIFECYCLE_STARTING)
+			inFlightShards: ShardedCounter.New()
+			reqTotalShards: ShardedCounter.New()
 			reqSyncedTotal: 0
 			metrics: reg
 			reqCounter: reqCounter
@@ -400,11 +605,34 @@ def ArborApp {
 		.Ok(ArborApp{ state: st; lock: tcore.NewArborLock() })
 	}
 
+	/// Lock-free load of the current immutable `ArborRouteSnapshot` (1 atomic acquire load on steady state).
+	fun LoadRouteSnapshot(self) -> ^ArborRouteSnapshot {
+		let idx = (*(*self.state).activeSnapIdx).val.Load()
+		if idx >= 0 {
+			if let .Some(snap) = (*self.state).snapSlots[idx] {
+				return snap
+			}
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let curIdx = (*(*self.state).activeSnapIdx).val.Load()
+		if curIdx >= 0 {
+			if let .Some(snap) = (*self.state).snapSlots[curIdx] {
+				tcore.UnlockArbor(lock)
+				return snap
+			}
+		}
+		let snap = PublishSnapshotLocked(self.state)
+		tcore.UnlockArbor(lock)
+		snap
+	}
+
 	/// Mounts a 5-layer hardened `/_install` wizard (`arbor.install.InstallWizard`) on this `ArborApp`.
 	pub fun MountInstallWizard(self, wizard: dyn InstallRouteHandler) {
 		let lock = self.lock
 		tcore.LockArbor(lock)
 		(*self.state).installWizard = .Some(wizard)
+		RefreshSnapshotAfterMutationLocked(self.state)
 		tcore.UnlockArbor(lock)
 	}
 
@@ -437,6 +665,7 @@ def ArborApp {
 		let lock = self.lock
 		tcore.LockArbor(lock)
 		(*self.state).apiDocsConfig = docsCfg
+		RefreshSnapshotAfterMutationLocked(self.state)
 		tcore.UnlockArbor(lock)
 	}
 
@@ -516,30 +745,39 @@ def ArborApp {
 		out
 	}
 
-	/// Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`).
+	/// Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`) and freezes the
+	/// current route table into a lock-free immutable snapshot for zero-lock request dispatch.
 	pub fun MarkReady(self) {
-		(*(*self.state).lifecycleAtomic).Store(LIFECYCLE_READY)
+		if (*(*self.state).activeSnapIdx).val.Load() < 0 {
+			let lock = self.lock
+			tcore.LockArbor(lock)
+			if (*(*self.state).activeSnapIdx).val.Load() < 0 {
+				_ = PublishSnapshotLocked(self.state)
+			}
+			tcore.UnlockArbor(lock)
+		}
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_READY)
 	}
 
 	/// Transitions lifecycle state to `Draining` (`/readyz` immediately flips to `503 Service Unavailable`).
 	pub fun BeginShutdown(self) -> I64 {
-		(*(*self.state).lifecycleAtomic).Store(LIFECYCLE_DRAINING)
-		(*(*self.state).inFlightAtomic).Load()
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_DRAINING)
+		(*self.state).inFlightShards.Load()
 	}
 
 	/// Marks lifecycle state `Stopped` once all in-flight work has drained.
 	pub fun MarkStopped(self) {
-		(*(*self.state).lifecycleAtomic).Store(LIFECYCLE_STOPPED)
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_STOPPED)
 	}
 
 	/// Returns the current lifecycle state (lock-free atomic load).
 	pub fun Lifecycle(self) -> LifecycleState {
-		CodeToLifecycle((*(*self.state).lifecycleAtomic).Load())
+		CodeToLifecycle((*(*self.state).lifecycleAtomic).val.Load())
 	}
 
-	/// Returns the current number of active in-flight requests (lock-free atomic load).
+	/// Returns the current number of active in-flight requests (lock-free sharded load).
 	pub fun InFlightCount(self) -> I64 {
-		(*(*self.state).inFlightAtomic).Load()
+		(*self.state).inFlightShards.Load()
 	}
 
 	/// Appends an explicit global cross-cutting middleware executed in onion order (outermost first)
@@ -547,7 +785,9 @@ def ArborApp {
 	pub fun Use(self, mw: ArborMiddleware) {
 		let lock = self.lock
 		tcore.LockArbor(lock)
+		EnsureWritableRouteState(self.state)
 		(*self.state).globalMiddlewares.Push(mw)
+		RefreshSnapshotAfterMutationLocked(self.state)
 		tcore.UnlockArbor(lock)
 	}
 
@@ -641,12 +881,14 @@ def ArborApp {
 			}
 			i += 1
 		}
+		EnsureWritableRouteState(self.state)
 		(*self.state).embeddedDirs.Push(EmbeddedDirMount{
 			prefix: p
 			prefixSlash: p + "/"
 			bundle: bundle
 			opts: opts
 		})
+		RefreshSnapshotAfterMutationLocked(self.state)
 		.Ok(.())
 	}
 
@@ -832,6 +1074,7 @@ def ArborApp {
 			}
 			i += 1
 		}
+		EnsureWritableRouteState(self.state)
 		match compiledDynamic {
 			.Some(segs) => {
 				try InsertRouteTrie((*self.state).routeTrie, normalized.method, normalized.path, segs, handler)
@@ -854,6 +1097,7 @@ def ArborApp {
 			}
 		}
 		(*self.state).routes.Push(RegisteredRoute{ meta: normalized; handler: handler })
+		RefreshSnapshotAfterMutationLocked(self.state)
 		.Ok(.())
 	}
 
@@ -905,12 +1149,14 @@ def ArborApp {
 			}
 			i += 1
 		}
+		EnsureWritableRouteState(self.state)
 		(*self.state).staticDirs.Push(StaticDirMount{
 			prefix: p
 			prefixSlash: p + "/"
 			rootDir: cleanRoot
 			cacheControl: cc
 		})
+		RefreshSnapshotAfterMutationLocked(self.state)
 		.Ok(.())
 	}
 
@@ -942,7 +1188,7 @@ def ArborApp {
 	pub fun MetricsText(self) -> String {
 		let lock = self.lock
 		tcore.LockArbor(lock)
-		let total = (*(*self.state).reqTotalAtomic).Load()
+		let total = (*self.state).reqTotalShards.Load()
 		let delta = total - (*self.state).reqSyncedTotal
 		if delta > 0 {
 			if let .Some(c) = (*self.state).reqCounter {
@@ -951,7 +1197,7 @@ def ArborApp {
 			(*self.state).reqSyncedTotal = total
 		}
 		if let .Some(g) = (*self.state).inFlightGauge {
-			g.Set((*(*self.state).inFlightAtomic).Load() as F64)
+			g.Set((*self.state).inFlightShards.Load() as F64)
 		}
 		tcore.UnlockArbor(lock)
 		(*self.state).metrics.Render()
@@ -1124,7 +1370,7 @@ def ArborApp {
 
 	/// Dispatches an HTTP request across built-in operational endpoints (`/_install`, `/_docs`, `/healthz`,
 	/// `/readyz`, `/metrics`, `/openapi.json`, `/api/v1/meta/client`), static O(1) routes, `:param` routes,
-	/// and mounted static directories, tracking atomic in-flight counters and RFC 9457 errors.
+	/// and mounted static directories using lock-free immutable route snapshots and sharded counters.
 	pub fun Dispatch(
 		self,
 		ctx: dyn tcore.RequestContext,
@@ -1133,7 +1379,6 @@ def ArborApp {
 		body: String,
 	) -> ArborResponse {
 		let m = NormalizeHttpMethod(method)
-		let prodMode = (*self.state).config.env == tcore.AppEnv.Prod
 		let qIdx = tcore.FindByteIndex(rawPath, b'?')
 		let path = if qIdx >= 0 {
 			rawPath.Slice(0, qIdx)
@@ -1145,156 +1390,170 @@ def ArborApp {
 		} else {
 			""
 		}
+		self.DispatchFast(ctx, m, path, rawQuery, body, ShardFromPath(path))
+	}
 
-		// Intercept `/_install` and `/_install/*` first (permanent 404 fuse once locked; fail-closed on tamper).
-		if path == "/_install" || path.StartsWith("/_install/") {
-			let lock = self.lock
-			tcore.LockArbor(lock)
-			let wizOpt = (*self.state).installWizard
-			tcore.UnlockArbor(lock)
-			match wizOpt {
-				.Some(w) => return w.DispatchInstall(ctx, m, path, body, prodMode)
-				.None => {
-					return ProblemResponse(
-						tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
-						path,
-						ctx.TraceId(),
-						prodMode,
-					)
+	/// Lock-free internal fast dispatch taking pre-normalized `method`, split `path`/`rawQuery`, and `shard`.
+	internal fun DispatchFast(
+		self,
+		ctx: dyn tcore.RequestContext,
+		m: String,
+		path: String,
+		rawQuery: String,
+		body: String,
+		shard: I64,
+	) -> ArborResponse {
+		let prodMode = (*self.state).config.env == tcore.AppEnv.Prod
+		let b1: U8 = if path.Len() >= 2 { path.ByteAt(1) } else { 0u8 }
+
+		// Single-byte gate skips `/_install`, `/_docs`, `/healthz`, `/readyz`, `/metrics`,
+		// `/openapi.json`, and `/api/v1/meta/client` on normal app routes (e.g. `/ping`, `/users/...`).
+		if b1 == b'_' {
+			// Intercept `/_install` and `/_install/*` first (permanent 404 fuse once locked; fail-closed on tamper).
+			if path == "/_install" || path.StartsWith("/_install/") {
+				let snap = self.LoadRouteSnapshot()
+				match (*snap).installWizard {
+					.Some(w) => return w.DispatchInstall(ctx, m, path, body, prodMode)
+					.None => {
+						return ProblemResponse(
+							tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+							path,
+							ctx.TraceId(),
+							prodMode,
+						)
+					}
 				}
 			}
-		}
 
-		// Built-in zero-CDN interactive `/_docs` endpoint (prod default 404; explicit opt-in enforces admin auth).
-		if m == "GET" && (path == "/_docs" || path == "/_docs/") {
-			let lock = self.lock
-			tcore.LockArbor(lock)
-			let docsCfg = (*self.state).apiDocsConfig
-			tcore.UnlockArbor(lock)
-			if prodMode {
-				if !docsCfg.enabledInProd {
-					return ProblemResponse(
-						tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
-						path,
-						ctx.TraceId(),
-						prodMode,
-					)
-				}
-				if docsCfg.requireAdminInProd {
-					match ctx.Actor() {
-						.None => {
-							return ProblemResponse(
-								tcore.ArborError.Unauthorized(
-									"AUTH_REQUIRED",
-									"arbor: admin authentication required for /_docs in production",
-								),
-								path,
-								ctx.TraceId(),
-								prodMode,
-							)
-						}
-						.Some(p) => {
-							var isAdmin = false
-							var ri: I64 = 0
-							for ri < docsCfg.adminRoles.Len() {
-								if p.HasRole(docsCfg.adminRoles[ri]) {
-									isAdmin = true
-									break
-								}
-								ri += 1
-							}
-							if !isAdmin {
+			// Built-in zero-CDN interactive `/_docs` endpoint (prod default 404; explicit opt-in enforces admin auth).
+			if m == "GET" && (path == "/_docs" || path == "/_docs/") {
+				let snap = self.LoadRouteSnapshot()
+				let docsCfg = (*snap).apiDocsConfig
+				if prodMode {
+					if !docsCfg.enabledInProd {
+						return ProblemResponse(
+							tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+							path,
+							ctx.TraceId(),
+							prodMode,
+						)
+					}
+					if docsCfg.requireAdminInProd {
+						match ctx.Actor() {
+							.None => {
 								return ProblemResponse(
-									tcore.ArborError.Forbidden(
-										"ADMIN_ROLE_REQUIRED",
-										"arbor: admin role required for /_docs in production",
+									tcore.ArborError.Unauthorized(
+										"AUTH_REQUIRED",
+										"arbor: admin authentication required for /_docs in production",
 									),
 									path,
 									ctx.TraceId(),
 									prodMode,
 								)
 							}
+							.Some(p) => {
+								var isAdmin = false
+								var ri: I64 = 0
+								for ri < docsCfg.adminRoles.Len() {
+									if p.HasRole(docsCfg.adminRoles[ri]) {
+										isAdmin = true
+										break
+									}
+									ri += 1
+								}
+								if !isAdmin {
+									return ProblemResponse(
+										tcore.ArborError.Forbidden(
+											"ADMIN_ROLE_REQUIRED",
+											"arbor: admin role required for /_docs in production",
+										),
+										path,
+										ctx.TraceId(),
+										prodMode,
+									)
+								}
+							}
 						}
 					}
 				}
+				let nonce = match GenerateCspNonce() {
+					.Ok(n) => n
+					.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
+				}
+				let specJson = match self.OpenApiJson() {
+					.Ok(s) => s
+					.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
+				}
+				let title = if docsCfg.title.Trim().Len() > 0 {
+					docsCfg.title.Trim()
+				} else {
+					(*self.state).config.appName
+				}
+				let html = RenderApiDocsHtml(
+					title,
+					tcore.VERSION,
+					self.Routes(),
+					self.Schemas(),
+					self.ErrorCodes(),
+					specJson,
+					nonce,
+				)
+				let hdrs = DefaultSecurityHeaders(nonce, prodMode)
+				hdrs.Set("Cache-Control", "no-store")
+				return ArborResponse{
+					status: 200
+					contentType: "text/html; charset=utf-8"
+					headers: hdrs
+					body: html
+				}
 			}
-			let nonce = match GenerateCspNonce() {
-				.Ok(n) => n
-				.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
+		} else if m == "GET" && (b1 == b'h' || b1 == b'r' || b1 == b'm' || b1 == b'o' || b1 == b'a') {
+			// Built-in operational endpoints are always available even while draining.
+			if path == "/healthz" {
+				return JsonOkResponse(#"{"status":"ok","version":""# + tcore.VERSION + "\"}")
 			}
-			let specJson = match self.OpenApiJson() {
-				.Ok(s) => s
-				.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
+			if path == "/readyz" {
+				let lc = self.Lifecycle()
+				if lc == LifecycleState.Ready {
+					return JsonOkResponse(#"{"status":"ready"}"#)
+				}
+				return ArborResponse{
+					status: 503
+					contentType: "application/json; charset=utf-8"
+					headers: DefaultSecurityHeaders("", prodMode)
+					body: #"{"status":""# + lc.ToString() + "\"}"
+				}
 			}
-			let title = if docsCfg.title.Trim().Len() > 0 {
-				docsCfg.title.Trim()
-			} else {
-				(*self.state).config.appName
+			if path == "/metrics" {
+				return ArborResponse{
+					status: 200
+					contentType: prometheus.CONTENT_TYPE
+					headers: Map[String, String].New()
+					body: self.MetricsText()
+				}
 			}
-			let html = RenderApiDocsHtml(
-				title,
-				tcore.VERSION,
-				self.Routes(),
-				self.Schemas(),
-				self.ErrorCodes(),
-				specJson,
-				nonce,
-			)
-			let hdrs = DefaultSecurityHeaders(nonce, prodMode)
-			hdrs.Set("Cache-Control", "no-store")
-			return ArborResponse{
-				status: 200
-				contentType: "text/html; charset=utf-8"
-				headers: hdrs
-				body: html
+			if path == "/openapi.json" {
+				match self.OpenApiJson() {
+					.Ok(spec) => return JsonOkResponse(spec)
+					.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
+				}
 			}
-		}
-
-		// Built-in operational endpoints are always available even while draining.
-		if m == "GET" && path == "/healthz" {
-			return JsonOkResponse(#"{"status":"ok","version":""# + tcore.VERSION + "\"}")
-		}
-		if m == "GET" && path == "/readyz" {
-			let lc = self.Lifecycle()
-			if lc == LifecycleState.Ready {
-				return JsonOkResponse(#"{"status":"ready"}"#)
+			if path == "/api/v1/meta/client" {
+				let cm = ctx.ClientMeta()
+				let sb = StringBuilder.WithCapacity(192)
+				sb.Append(#"{"api_version":"v1","framework_version":"#)
+				tcore.AppendJsonQuoted(sb, tcore.VERSION)
+				sb.Append(#","platform":"#)
+				tcore.AppendJsonQuoted(sb, cm.platform.ToString())
+				sb.Append(#","client_version":"#)
+				tcore.AppendJsonQuoted(sb, cm.clientVersion)
+				sb.Append(#","auth_tracks":["cookie","bearer"],"ws_ticket_auth":true}"#)
+				return JsonOkResponse(sb.Build())
 			}
-			return ArborResponse{
-				status: 503
-				contentType: "application/json; charset=utf-8"
-				headers: DefaultSecurityHeaders("", prodMode)
-				body: #"{"status":""# + lc.ToString() + "\"}"
-			}
-		}
-		if m == "GET" && path == "/metrics" {
-			return ArborResponse{
-				status: 200
-				contentType: prometheus.CONTENT_TYPE
-				headers: Map[String, String].New()
-				body: self.MetricsText()
-			}
-		}
-		if m == "GET" && path == "/openapi.json" {
-			match self.OpenApiJson() {
-				.Ok(spec) => return JsonOkResponse(spec)
-				.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
-			}
-		}
-		if m == "GET" && path == "/api/v1/meta/client" {
-			let cm = ctx.ClientMeta()
-			let sb = StringBuilder.WithCapacity(192)
-			sb.Append(#"{"api_version":"v1","framework_version":"#)
-			tcore.AppendJsonQuoted(sb, tcore.VERSION)
-			sb.Append(#","platform":"#)
-			tcore.AppendJsonQuoted(sb, cm.platform.ToString())
-			sb.Append(#","client_version":"#)
-			tcore.AppendJsonQuoted(sb, cm.clientVersion)
-			sb.Append(#","auth_tracks":["cookie","bearer"],"ws_ticket_auth":true}"#)
-			return JsonOkResponse(sb.Build())
 		}
 
 		// Reject new application traffic during graceful drain / stopped state (lock-free fast check).
-		let lcCode = (*(*self.state).lifecycleAtomic).Load()
+		let lcCode = (*(*self.state).lifecycleAtomic).val.Load()
 		if lcCode == LIFECYCLE_DRAINING || lcCode == LIFECYCLE_STOPPED {
 			return ProblemResponse(
 				tcore.ArborError.ServiceUnavailable("arbor: server is draining for graceful shutdown"),
@@ -1304,39 +1563,38 @@ def ArborApp {
 			)
 		}
 
-		// O(1) static route lookup first (zero allocation), then compiled radix trie (`static > :param > *wildcard`),
-		// then mounted static directories, then RFC 9110 `405 Method Not Allowed` (`Allow:`) check.
-		let lock = self.lock
-		tcore.LockArbor(lock)
+		// 100% LOCK-FREE immutable route snapshot lookup!
+		let snap = self.LoadRouteSnapshot()
 		var found: ?ArborHandler = if m == "GET" {
-			(*self.state).getRoutes.Get(path)
+			(*snap).getRoutes.Get(path)
 		} else if m == "POST" {
-			(*self.state).postRoutes.Get(path)
+			(*snap).postRoutes.Get(path)
 		} else if m == "PUT" {
-			(*self.state).putRoutes.Get(path)
+			(*snap).putRoutes.Get(path)
 		} else if m == "PATCH" {
-			(*self.state).patchRoutes.Get(path)
+			(*snap).patchRoutes.Get(path)
 		} else if m == "DELETE" {
-			(*self.state).deleteRoutes.Get(path)
+			(*snap).deleteRoutes.Get(path)
 		} else if m == "HEAD" {
-			match (*self.state).otherRoutes.Get("HEAD " + path) {
+			match (*snap).otherRoutes.Get("HEAD " + path) {
 				.Some(h) => .Some(h)
-				.None => (*self.state).getRoutes.Get(path)
+				.None => (*snap).getRoutes.Get(path)
 			}
 		} else {
-			(*self.state).otherRoutes.Get(m + " " + path)
+			(*snap).otherRoutes.Get(m + " " + path)
 		}
-		var matchedParams: ?Map[String, String] = .None
+
+		var matchedParams: ?MatchedRouteParams = .None
 		if let .None = found {
-			if (*self.state).hasTrieRoutes {
-				match MatchRouteTrie((*self.state).routeTrie, m, path) {
+			if (*snap).hasTrieRoutes {
+				match MatchRouteTrie((*snap).routeTrie, m, path) {
 					.Some(.(h, ps)) => {
 						found = .Some(h)
 						matchedParams = .Some(ps)
 					}
 					.None => {
 						if m == "HEAD" {
-							if let .Some(.(gh, gps)) = MatchRouteTrie((*self.state).routeTrie, "GET", path) {
+							if let .Some(.(gh, gps)) = MatchRouteTrie((*snap).routeTrie, "GET", path) {
 								found = .Some(gh)
 								matchedParams = .Some(gps)
 							}
@@ -1345,161 +1603,139 @@ def ArborApp {
 				}
 			}
 		}
-		var staticMatch: ?StaticDirMount = .None
-		var embeddedMatch: ?EmbeddedDirMount = .None
+
 		if let .None = found {
-			if (m == "GET" || m == "HEAD") && (*self.state).staticDirs.Len() > 0 {
-				var si: I64 = 0
-				for si < (*self.state).staticDirs.Len() {
-					let mount = (*self.state).staticDirs[si]
-					if path.StartsWith(mount.prefixSlash) {
-						staticMatch = .Some(mount)
-						break
+			if m == "GET" || m == "HEAD" {
+				if (*snap).hasStaticDirs {
+					var si: I64 = 0
+					let sDirs = (*snap).staticDirs
+					for si < sDirs.Len() {
+						let mount = sDirs[si]
+						if path.StartsWith(mount.prefixSlash) {
+							(*self.state).inFlightShards.Add(shard, 1)
+							(*self.state).reqTotalShards.Inc(shard)
+							let sub = path.Slice(mount.prefixSlash.Len(), path.Len())
+							let resp = match ArborResponse.StaticFile(mount.rootDir, sub, "") {
+								.Ok(fileResp) => {
+									var out = fileResp
+									if prodMode {
+										out.headers.Set(
+											"Strict-Transport-Security",
+											"max-age=31536000; includeSubDomains",
+										)
+									}
+									if mount.cacheControl.Len() > 0 {
+										out = out.WithCacheControl(mount.cacheControl)
+									}
+									out
+								}
+								.Err(e) => ProblemResponse(e, path, ctx.TraceId(), prodMode)
+							}
+							(*self.state).inFlightShards.Add(shard, -1)
+							return resp
+						}
+						si += 1
 					}
-					si += 1
 				}
-			}
-			if let .None = staticMatch {
-				if (m == "GET" || m == "HEAD") && (*self.state).embeddedDirs.Len() > 0 {
+				if (*snap).hasEmbeddedDirs {
 					var ei: I64 = 0
-					for ei < (*self.state).embeddedDirs.Len() {
-						let em = (*self.state).embeddedDirs[ei]
+					let eDirs = (*snap).embeddedDirs
+					for ei < eDirs.Len() {
+						let em = eDirs[ei]
 						if path == em.prefix || path.StartsWith(em.prefixSlash) {
-							embeddedMatch = .Some(em)
-							break
+							(*self.state).inFlightShards.Add(shard, 1)
+							(*self.state).reqTotalShards.Inc(shard)
+							let sub = if path == em.prefix {
+								""
+							} else {
+								path.Slice(em.prefixSlash.Len(), path.Len())
+							}
+							let inm = ctx.Header("If-None-Match") ?? ""
+							let resp = match em.bundle.ServeAsset(sub, inm, m == "HEAD", em.opts, prodMode) {
+								.Ok(embResp) => embResp
+								.Err(e) => ProblemResponse(e, path, ctx.TraceId(), prodMode)
+							}
+							(*self.state).inFlightShards.Add(shard, -1)
+							return resp
 						}
 						ei += 1
 					}
 				}
 			}
-		}
-		var allowedHeader = ""
-		if let .None = found {
-			if let .None = staticMatch {
-				if let .None = embeddedMatch {
-					let allowed = Map[String, Bool].New()
-					if (*self.state).getRoutes.Has(path) {
+
+			// Not found on this method: check RFC 9110 `405 Method Not Allowed` (`Allow:`).
+			let allowed = Map[String, Bool].New()
+			if (*snap).getRoutes.Has(path) {
+				allowed.Set("GET", true)
+				allowed.Set("HEAD", true)
+			}
+			if (*snap).postRoutes.Has(path) {
+				allowed.Set("POST", true)
+			}
+			if (*snap).putRoutes.Has(path) {
+				allowed.Set("PUT", true)
+			}
+			if (*snap).patchRoutes.Has(path) {
+				allowed.Set("PATCH", true)
+			}
+			if (*snap).deleteRoutes.Has(path) {
+				allowed.Set("DELETE", true)
+			}
+			for rk, _ in (*snap).otherRoutes {
+				let sp = tcore.FindByteIndex(rk, b' ')
+				if sp > 0 && rk.Slice(sp + 1, rk.Len()) == path {
+					allowed.Set(rk.Slice(0, sp), true)
+				}
+			}
+			if (*snap).hasTrieRoutes {
+				CollectTrieAllowedMethods((*snap).routeTrie, path, allowed)
+			}
+			if (*snap).hasStaticDirs {
+				var sdi: I64 = 0
+				for sdi < (*snap).staticDirs.Len() {
+					if path.StartsWith((*snap).staticDirs[sdi].prefixSlash) {
 						allowed.Set("GET", true)
 						allowed.Set("HEAD", true)
+						break
 					}
-					if (*self.state).postRoutes.Has(path) {
-						allowed.Set("POST", true)
-					}
-					if (*self.state).putRoutes.Has(path) {
-						allowed.Set("PUT", true)
-					}
-					if (*self.state).patchRoutes.Has(path) {
-						allowed.Set("PATCH", true)
-					}
-					if (*self.state).deleteRoutes.Has(path) {
-						allowed.Set("DELETE", true)
-					}
-					for rk in (*self.state).otherRoutes.Keys() {
-						let sp = tcore.FindByteIndex(rk, b' ')
-						if sp > 0 && rk.Slice(sp + 1, rk.Len()) == path {
-							allowed.Set(rk.Slice(0, sp), true)
-						}
-					}
-					if (*self.state).hasTrieRoutes {
-						CollectTrieAllowedMethods((*self.state).routeTrie, path, allowed)
-					}
-					if (*self.state).staticDirs.Len() > 0 {
-						var sdi: I64 = 0
-						for sdi < (*self.state).staticDirs.Len() {
-							if path.StartsWith((*self.state).staticDirs[sdi].prefixSlash) {
-								allowed.Set("GET", true)
-								allowed.Set("HEAD", true)
-								break
-							}
-							sdi += 1
-						}
-					}
-					if (*self.state).embeddedDirs.Len() > 0 {
-						var edi: I64 = 0
-						for edi < (*self.state).embeddedDirs.Len() {
-							let em = (*self.state).embeddedDirs[edi]
-							if path == em.prefix || path.StartsWith(em.prefixSlash) {
-								allowed.Set("GET", true)
-								allowed.Set("HEAD", true)
-								break
-							}
-							edi += 1
-						}
-					}
-					if allowed.Len() > 0 {
-						allowedHeader = FormatAllowedMethodsHeader(allowed)
-					}
+					sdi += 1
 				}
 			}
-		}
-		var globalMws: ?List[ArborMiddleware] = .None
-		if (*self.state).globalMiddlewares.Len() > 0 {
-			let nMw = (*self.state).globalMiddlewares.Len()
-			let snap = List[ArborMiddleware].WithCapacity(nMw)
-			var mi: I64 = 0
-			for mi < nMw {
-				snap.Push((*self.state).globalMiddlewares[mi])
-				mi += 1
-			}
-			globalMws = .Some(snap)
-		}
-		tcore.UnlockArbor(lock)
-
-		if let .Some(mount) = staticMatch {
-			_ = (*(*self.state).inFlightAtomic).FetchAdd(1)
-			_ = (*(*self.state).reqTotalAtomic).FetchAdd(1)
-			defer {
-				_ = (*(*self.state).inFlightAtomic).FetchAdd(-1)
-			}
-			let sub = path.Slice(mount.prefixSlash.Len(), path.Len())
-			match ArborResponse.StaticFile(mount.rootDir, sub, "") {
-				.Ok(fileResp) => {
-					var out = fileResp
-					if prodMode {
-						out.headers.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			if (*snap).hasEmbeddedDirs {
+				var edi: I64 = 0
+				for edi < (*snap).embeddedDirs.Len() {
+					let em = (*snap).embeddedDirs[edi]
+					if path == em.prefix || path.StartsWith(em.prefixSlash) {
+						allowed.Set("GET", true)
+						allowed.Set("HEAD", true)
+						break
 					}
-					if mount.cacheControl.Len() > 0 {
-						out = out.WithCacheControl(mount.cacheControl)
-					}
-					return out
+					edi += 1
 				}
-				.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
 			}
-		}
-
-		if let .Some(em) = embeddedMatch {
-			_ = (*(*self.state).inFlightAtomic).FetchAdd(1)
-			_ = (*(*self.state).reqTotalAtomic).FetchAdd(1)
-			defer {
-				_ = (*(*self.state).inFlightAtomic).FetchAdd(-1)
+			if allowed.Len() > 0 {
+				let resp405 = ProblemResponse(
+					tcore.ArborError.MethodNotAllowed(
+						"METHOD_NOT_ALLOWED",
+						"arbor: method " + m + " not allowed on " + path,
+					),
+					path,
+					ctx.TraceId(),
+					prodMode,
+				)
+				return resp405.WithHeader("Allow", FormatAllowedMethodsHeader(allowed))
 			}
-			let sub = if path == em.prefix {
-				""
-			} else {
-				path.Slice(em.prefixSlash.Len(), path.Len())
-			}
-			let inm = ctx.Header("If-None-Match") ?? ""
-			match em.bundle.ServeAsset(sub, inm, m == "HEAD", em.opts, prodMode) {
-				.Ok(embResp) => return embResp
-				.Err(e) => return ProblemResponse(e, path, ctx.TraceId(), prodMode)
-			}
+			return ProblemResponse(
+				tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+				path,
+				ctx.TraceId(),
+				prodMode,
+			)
 		}
 
 		let handler = match found {
 			.Some(h) => h
 			.None => {
-				if allowedHeader.Len() > 0 {
-					let resp405 = ProblemResponse(
-						tcore.ArborError.MethodNotAllowed(
-							"METHOD_NOT_ALLOWED",
-							"arbor: method " + m + " not allowed on " + path,
-						),
-						path,
-						ctx.TraceId(),
-						prodMode,
-					)
-					return resp405.WithHeader("Allow", allowedHeader)
-				}
 				return ProblemResponse(
 					tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
 					path,
@@ -1509,11 +1745,8 @@ def ArborApp {
 			}
 		}
 
-		_ = (*(*self.state).inFlightAtomic).FetchAdd(1)
-		_ = (*(*self.state).reqTotalAtomic).FetchAdd(1)
-		defer {
-			_ = (*(*self.state).inFlightAtomic).FetchAdd(-1)
-		}
+		(*self.state).inFlightShards.Add(shard, 1)
+		(*self.state).reqTotalShards.Inc(shard)
 
 		// Wrap ctx ONLY when path params or query params are present (0 allocs on static routes!).
 		let effCtx: dyn tcore.RequestContext = if matchedParams.IsSome() || rawQuery.Len() > 0 {
@@ -1522,17 +1755,19 @@ def ArborApp {
 			} else {
 				.None
 			}
-			RouteParamContext{ inner: ctx; params: matchedParams; query: parsedQ }
+			FastRouteParamContext{ inner: ctx; params: matchedParams; query: parsedQ }
 		} else {
 			ctx
 		}
 
-		let execHandler = match globalMws {
-			.Some(mws) => ComposeArborMiddlewares(handler, mws)
-			.None => handler
+		let execHandler = if (*snap).hasGlobalMiddlewares {
+			ComposeArborMiddlewares(handler, (*snap).globalMiddlewares)
+		} else {
+			handler
 		}
 
 		let runRes = recover { execHandler(effCtx, body) }
+		(*self.state).inFlightShards.Add(shard, -1)
 		match runRes {
 			.Err(panicMsg) => ProblemResponse(
 				tcore.ArborError.Internal("HANDLER_PANIC", "panic: " + panicMsg),
@@ -1554,8 +1789,9 @@ internal fun JsonOkResponse(body: String) -> ArborResponse {
 	ArborResponse{
 		status: 200
 		contentType: "application/json; charset=utf-8"
-		headers: DefaultSecurityHeaders("", false)
+		headers: Map[String, String].New()
 		body: body
+		useDefaultSecurityHeaders: true
 	}
 }
 

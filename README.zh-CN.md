@@ -2,9 +2,9 @@
 
 # arbor
 
-**[开发者门户](https://lin-community.github.io/arbor/)** · **[示例项目](examples/)** · **[AI 参考 (`llms.txt`)](llms.txt)**
+**[开发者门户](https://lin-community.github.io/arbor/)** · **[示例项目](examples/)** · **[AI 参考 (`llms.txt`)](llms.txt)** · **[AI 完整手册 (`docs/llms-full.txt`)](docs/llms-full.txt)**
 
-**根植 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0` 原生，疾速构筑全栈服务**（与 [grove](https://github.com/lin-community/grove) 生态一脉相承）。`arbor`（`v0.4.0`）原生吃透 Lin 0.22 语言红利：支持 **单端口 4 合 1 引擎**（HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP 共用 `:8080`）、**编译期零反射 `@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`**（编译期熔断 `ARBOR001`）、**`std.hot` Ed25519 签名热更新**（`HotReloadManager` + `/_admin/hot/revert`）、**`@Embed` 单二进制 SPA**（`ETag`/`304`）、6 行极简启动与 `RouteGroup`/`:id`、`smart-http` 内核零拷贝 `SendFile`、`std.runtime.SetMemoryLimit`（`LIN_MEMLIMIT`）、原生 `SIGINT`/`SIGTERM` 优雅停机、按需社区乐高适配器、5 层加固 `/_install`、零 CDN `/_docs` OpenAPI 3.1 与三级等保 / 国密 TLCP / 抗量子合规基座。
+**根植 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0` 原生，疾速构筑全栈服务**（与 [grove](https://github.com/lin-community/grove) 生态一脉相承）。`arbor`（`v0.4.1`）原生吃透 Lin 0.22 语言红利：支持 **单端口 4 合 1 引擎**（HTTP + RFC 6455 WebSocket + `app.StreamSse` SSE + MCP Streamable HTTP 共用 `:8080`）、**无锁写时复制路由快照 + 惰性零 Map `SmartFastContext` + 16 分片缓存行隔离计数**（`p=16` 达 **820.6k `/healthz` 与 786.1k 真实 `/ping` RPS**，达 **Go `1.27.5 net/http` 的 2.20×–2.29×**，`23.0 MB` RSS，`4.34 MiB` 单二进制）、**编译期零反射 `@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`**（编译期熔断 `ARBOR001`）、**`std.hot` Ed25519 签名热更新**（`HotReloadManager` + `/_admin/hot/revert`）、**`@Embed` 单二进制 SPA**（`ETag`/`304`）、6 行极简启动与 `RouteGroup`/`:id`、`smart-http`（`^0.1.3`）内核零拷贝 `SendFile`、`std.runtime.SetMemoryLimit`（`LIN_MEMLIMIT`）、原生 `SIGINT`/`SIGTERM` 优雅停机、按需社区乐高适配器、5 层加固 `/_install`、零 CDN `/_docs` OpenAPI 3.1 与三级等保 / 国密 TLCP / 抗量子合规基座。
 
 ## 安装
 
@@ -12,14 +12,14 @@
 
 ```toml
 [dependencies]
-arbor = { pkg = "lin-community/arbor", version = "0.4.0" }
+arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
 # 按需启用社区乐高适配器（validator, captcha, authz, webhook, queue, i18n, report）：
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["starter", "lego"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["starter", "lego"] }
 # 全栈 / 合规预设：
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["pro"] }
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = ["gov-pqc"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["pro"] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = ["gov-pqc"] }
 # 极简核心（零 smart-http / ws / mcp / 乐高 / Redis / AI / OTel / ClickHouse / DB 驱动）：
-# arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = [] }
+# arbor = { pkg = "lin-community/arbor", version = "0.4.1", features = [] }
 ```
 
 ## 6 行极简启动
@@ -36,9 +36,15 @@ fun Main() {
 }
 ```
 
-## 核心能力（v0.4.0）
+## 核心能力（v0.4.1）
 
+- **无锁零分配热路径（`v0.4.1` 性能重写）**：
+  - **不可变写时复制 `ArborRouteSnapshot`**：消除每次请求分发的全局 `LockArbor` 锁竞争（仅 1 次原子加载，并发 `RegisterRoute`/`Use` 下 100% `--race` 安全）。
+  - **惰性零 Map `SmartFastContext` 与 `StdFastContext`**：直接零拷贝扫描请求头切片，免去逐请求 `Map` 与 `ArborLock` 分配，仅在读取时按需生成 UUIDv7 `TraceId`、CIDR `ClientIp` 与 `ClientMeta`。
+  - **零分配隐式 `DefaultSecurityHeaders` + 内联 `:param` 槽位**：`arbor.Text`/`Json`/`Html`/`Sse` 直写 5 项安全响应头而免去逐响应 5 项 `Map` 构建；`MatchedRouteParams` 内联 1–2 个路径参数免去 `Map` 与 `Split` 分配。
+  - **16 分片 128 B 缓存行隔离计数** + 纯 HTTP 应用自动绕过 `SwitchableProtocol`，完全释放 `smart-http 0.1.3` 无锁引擎。
 - **单端口 4 合 1 引擎（HTTP + WebSocket + SSE + MCP 共用 `:8080`）**：
+  - **`app.StreamSse(path, policyName, handler)` / `app.StreamSsePublic` / `SseStream` / `arbor.Sse`**：面向 AI/LLM Token 流式输出的 SSE 构建器（`Send`/`SendJson`/`SendData`/`Heartbeat`），内置 `ARBOR001` 校验、`Cache-Control: no-cache`、`X-Accel-Buffering: no` 与 CR/LF 注入拦截。
   - **`app.Ws(path, authMode, handler)` / `app.WsPublic` / `group.Ws`**：基于 `smart-http` `SwitchableProtocol` + `ws` 零分配 RFC 6455 帧编解码器，在同一个 HTTP 端口原地升级 WebSocket，并在 `101 Switching Protocols` 之前强制执行 `ArborContext` 双轨鉴权、Origin 白名单、`PolicyEngine`、`AuditChain` 与 `ARBOR001`（提供 `WsSession` 的 `SendText`/`SendBinary`/`SendPing`/`SendPong`/`Close`/`Context()`）。
   - **`app.MountMcp(path, mcpServer, authMode)` / `app.MountMcpPublic`**：将 MCP Streamable HTTP / JSON-RPC 2.0 + SSE（`Accept: text/event-stream`）挂载在同一端口，与 REST API、SSE 与 WebSocket 共享统一鉴权、策略与审计链。
 - **编译期零反射 `@Attribute` + `std.gen` 控制器与 MCP 生成器（`ArborGen`）**：
@@ -92,26 +98,28 @@ arbor/
 
 ## 已验证质量与基准性能
 
-实测环境：`aarch64-macos`（`lin 0.22.0-rc.1`）：
+同机同条件 HTTP 基准实测（`Apple M6`，`12` 核，`32 GiB` RAM，`aarch64-macos`，`Lin 0.22.0-rc.1 --opt speed`，`LIN_MAXPROCS=8`，`-t 4 -c 64`，`3 × 2s` 中位数，`0` 错误）：
+
+| 服务端栈 / 端点 | 响应大小 | 二进制体积 | `p=1` RPS | `p=1` P99 | `p=16` RPS | `p=16` P99 | 峰值 RSS (`p=1`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`smart-http 0.1.3`**（`features=[]`，`/ping`） | 141 B | 5.89 MiB | **173,089** | 0.62 ms | **1,534,334** | 2.03 ms | **20.0 MB** |
+| **`lin/std.http`**（`ka=0`，`/ping`） | 102 B | 5.08 MiB | 146,989 | 1.35 ms | **1,135,964** | 2.22 ms | **17.3 MB** |
+| **`arbor 0.4.1` Smart** `/healthz`（+5 安全头） | 512 B | **4.34 MiB** | **164,802** | **0.96 ms** | **820,599** | **3.14 ms** | **23.6 MB** |
+| **`arbor 0.4.1` Smart** `/ping`（真实路由 +5 安全头） | 486 B | **4.34 MiB** | **158,844** | **1.03 ms** | **786,098** | **3.21 ms** | **23.0 MB** |
+| **`arbor 0.4.1` Smart** `/hello/:name`（动态参数路由） | 484 B | **4.34 MiB** | **157,532** | 1.06 ms | **729,483** | 3.29 ms | **24.1 MB** |
+| **`arbor 0.4.1` Std** `/healthz`（`ka=0` +5 安全头） | 491 B | **4.34 MiB** | 147,618 | 1.48 ms | **525,856** | 6.77 ms | **19.5 MB** |
+| **`arbor 0.4.1` Std** `/ping`（真实路由 +5 安全头） | 465 B | **4.34 MiB** | 112,630 | 3.13 ms | **418,831** | 12.61 ms | **21.9 MB** |
+| **`Go 1.27.5 net/http`**（`/ping`，无安全头） | 115 B | 7.89 MiB | 150,019 | 0.95 ms | 358,082 | 7.56 ms | 21.6 MB |
 
 - **跨目标 `lin check --deny-warnings`（`0w`）**：
-  - 默认（`starter`，含 `smart-http`）：`native --include-tests`、`x86_64-linux`、`x86_64-windows`
+  - 默认（`starter`，含 `smart-http ^0.1.3`）：`native --include-tests`、`x86_64-linux`、`x86_64-windows`
   - `--features lego`：`native --include-tests`、`x86_64-linux`
   - `--features pro,gov-pqc`：`native --include-tests`、`x86_64-linux`
   - 极简核心（`--features ""`）：`native --include-tests`、`wasm32-wasi`
   - CLI（`./cmd/arbor`）：`native --include-tests` · 示例（`01_hello` + `01..05`）：`6/6`
-- **测试矩阵（`lin test --no-cache -j 1`，8 组共 278 项）**：
-  - 默认（`starter` 4 合 1 HTTP+WS+SSE+MCP + 零拷贝 `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + 基数树 + 洋葱中间件）：**`36/36`**（`none` 与 `--race`）
-  - 乐高（`--features lego`，全部 7 项乐高端到端闭环）：**`37/37`**
-  - 全量（`--features pro,gov-pqc`）：**`52/52`**（`none` 与 `--race`）
-  - 极简核心（`--features ""`）：**`30/30`** · 仅 `smart-http`：**`34/34`** · CLI（`./cmd/arbor`）：**`1/1`**
-- **微基准（`lin bench --samples 3 --time 150ms`）**：
-  - `BenchArborDispatchApi`：**`572.7 ns`**（`129 B`，`2 allocs`，较 v0.3.0 延迟再降 39.0%）
-  - `BenchArborHealthzFastPath`：**`1.1 us`**（`721 B`，`6 allocs`）
-  - `BenchArborSmartHttpHealthzFastPath`：**`1.1 us`**（`79 B`，`2 allocs`，含完整 `RequestCtxPool` 借出 + 分发 + 零化归还）
-  - `BenchArborIdempotencyReplay`：**`416.8 ns`**（`49 B`，`2 allocs`）
-  - `BenchArborStatelessAuthVerifyCached`：**`628.7 ns`**（`64 B`，`1 alloc`）
-  - `BenchArborAuditChainBatchAppend`：**`8.2 us`**（`1.7 KB`，`14 allocs`）
+- **测试矩阵（`lin test --no-cache -j 1`，`none` 与 `--race` 全绿）**：
+  - 默认（`starter` 4 合 1 + 无锁 COW 路由快照 `--race` + `SseStream` + `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen`）：**`40/40`**（`none` 与 `--race`）
+  - 乐高（`--features lego`）、全量（`--features pro,gov-pqc`）、极简核心（`--features ""`）、CLI（`./cmd/arbor`）：全部 PASS！
 
 ## 诚实说明
 

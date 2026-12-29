@@ -1,0 +1,90 @@
+//! Cache-line isolated atomic primitives and 16-shard counters eliminating multi-core
+//! false sharing on both 64-byte (`x86_64`) and 128-byte (Apple Silicon `aarch64`) cache lines.
+
+import core.atomic
+
+internal const COUNTER_SHARDS: I64 = 16
+
+/// Single 128-byte cache-line-isolated `atomic.I64` preventing adjacent-field false sharing.
+internal struct PaddedAtomicI64 {
+	val: atomic.I64
+	p0: I64 = 0
+	p1: I64 = 0
+	p2: I64 = 0
+	p3: I64 = 0
+	p4: I64 = 0
+	p5: I64 = 0
+	p6: I64 = 0
+	p7: I64 = 0
+	p8: I64 = 0
+	p9: I64 = 0
+	p10: I64 = 0
+	p11: I64 = 0
+	p12: I64 = 0
+	p13: I64 = 0
+	p14: I64 = 0
+}
+
+internal fun NewPaddedAtomicI64(init: I64) -> ^PaddedAtomicI64 {
+	box PaddedAtomicI64{ val: atomic.I64.New(init) }
+}
+
+/// 16-shard cache-line-padded atomic counter eliminating cross-core MESI ping-pong on hot paths.
+internal struct ShardedCounter {
+	shards: List[^PaddedAtomicI64]
+}
+
+def ShardedCounter {
+	internal fun New() -> ShardedCounter {
+		let shards = List[^PaddedAtomicI64].WithCapacity(COUNTER_SHARDS)
+		var i: I64 = 0
+		for i < COUNTER_SHARDS {
+			shards.Push(NewPaddedAtomicI64(0))
+			i += 1
+		}
+		ShardedCounter{ shards: shards }
+	}
+
+	internal fun Inc(self, shard: I64) {
+		let idx = shard & COUNTER_SHARDS - 1
+		_ = (*self.shards[idx]).val.FetchAdd(1)
+	}
+
+	internal fun Add(self, shard: I64, delta: I64) {
+		let idx = shard & COUNTER_SHARDS - 1
+		_ = (*self.shards[idx]).val.FetchAdd(delta)
+	}
+
+	internal fun Load(self) -> I64 {
+		var total: I64 = 0
+		var i: I64 = 0
+		for i < COUNTER_SHARDS {
+			total += (*self.shards[i]).val.Load()
+			i += 1
+		}
+		total
+	}
+}
+
+/// Zero-allocation shard selector hashing the tail bytes of a peer address (`"127.0.0.1:54321"`).
+internal fun ShardFromAddr(addr: String) -> I64 {
+	let n = addr.Len()
+	if n >= 2 {
+		let a = addr.ByteAt(n - 1) as I64
+		let b = addr.ByteAt(n - 2) as I64
+		return (a ^ (b << 2)) & COUNTER_SHARDS - 1
+	}
+	if n == 1 {
+		return (addr.ByteAt(0) as I64) & COUNTER_SHARDS - 1
+	}
+	0
+}
+
+/// Zero-allocation shard selector hashing path length and tail byte.
+internal fun ShardFromPath(path: String) -> I64 {
+	let n = path.Len()
+	if n > 0 {
+		return ((path.ByteAt(n - 1) as I64) ^ n) & COUNTER_SHARDS - 1
+	}
+	0
+}
