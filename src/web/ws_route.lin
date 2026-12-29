@@ -1,0 +1,362 @@
+//! First-class single-port WebSocket & MCP endpoint governance (`EndpointAuthMode`,
+//! `WsSession`, `WsEvent`, `WsHandler`, `WsRouteMeta`) with fail-closed `ARBOR001`,
+//! `PolicyEngine`, and `AuditSink` enforcement.
+
+import core.atomic
+import std.strings
+import arbor.core as tcore
+import arbor.security as tsec
+
+/// Default maximum WebSocket message/frame payload size (`64 KiB`).
+pub const DEFAULT_ARBOR_WS_MAX_FRAME_BYTES: I64 = 65536
+
+/// Fail-closed authorization contract shared by `app.Ws(...)` and `app.MountMcp(...)` (`ARBOR001`).
+pub enum EndpointAuthMode {
+	/// Explicitly public endpoint; MUST specify a non-empty audit justification (`ARBOR001`).
+	Public(String)
+	/// Requires a verified `Principal` on `ctx.Actor()` (`401 Unauthorized` otherwise).
+	Authenticated
+	/// Requires a verified `Principal` authorized for `policyName` (e.g. `"ws:chat"` or `"mcp:invoke"`).
+	Policy(String)
+}
+
+/// Validates `authMode` at registration time, rejecting empty `Public` reason or empty `Policy` name (`ARBOR001`).
+pub fun ValidateEndpointAuthMode(kind: String, path: String, authMode: EndpointAuthMode) -> Unit ! tcore.ArborError {
+	match authMode {
+		.Public(reason) => {
+			if reason.Trim().Len() == 0 {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"ARBOR001",
+					"arbor: public " + kind + " endpoint " + path + " must declare a non-empty reason",
+				))
+			}
+		}
+		.Authenticated => {}
+		.Policy(policyName) => {
+			if policyName.Trim().Len() == 0 {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"ARBOR001",
+					"arbor: protected " + kind + " endpoint " + path + " must declare a non-empty policyName",
+				))
+			}
+		}
+	}
+	.Ok(.())
+}
+
+/// Enforces `authMode` fail-closed against `ctx`, optional `PolicyEngine`, and optional `AuditSink`.
+pub fun AuthorizeEndpointRequest(
+	ctx: dyn tcore.RequestContext,
+	authMode: EndpointAuthMode,
+	defaultResource: String,
+	auditAction: String,
+	resourceId: String,
+	policyOpt: ?tsec.PolicyEngine,
+	auditOpt: ?dyn tsec.AuditSink,
+) -> Unit ! tcore.ArborError {
+	match authMode {
+		.Public(_) => {
+			if let .Some(audit) = auditOpt {
+				_ = audit.Append(tsec.AuditEvent.FromContext(ctx, auditAction, defaultResource, resourceId, "allow", "public"))
+			}
+			.Ok(.())
+		}
+		.Authenticated => {
+			match ctx.Actor() {
+				.Some(_) => {
+					if let .Some(audit) = auditOpt {
+						_ = audit.Append(tsec.AuditEvent.FromContext(
+							ctx,
+							auditAction,
+							defaultResource,
+							resourceId,
+							"allow",
+							"authenticated",
+						))
+					}
+					.Ok(.())
+				}
+				.None => {
+					if let .Some(audit) = auditOpt {
+						_ = audit.Append(tsec.AuditEvent.FromContext(
+							ctx,
+							auditAction,
+							defaultResource,
+							resourceId,
+							"deny",
+							"missing_actor",
+						))
+					}
+					.Err(tcore.ArborError.Unauthorized("AUTH_REQUIRED", "arbor: authentication required for " + resourceId))
+				}
+			}
+		}
+		.Policy(rawPol) => {
+			let pol = rawPol.Trim()
+			let actor = match ctx.Actor() {
+				.Some(p) => p
+				.None => {
+					if let .Some(audit) = auditOpt {
+						_ = audit.Append(tsec.AuditEvent.FromContext(
+							ctx,
+							auditAction,
+							defaultResource,
+							resourceId,
+							"deny",
+							"missing_actor",
+						))
+					}
+					return .Err(tcore.ArborError.Unauthorized("AUTH_REQUIRED", "arbor: authentication required for " + resourceId))
+				}
+			}
+			let colonIdx = tcore.FindByteIndex(pol, b':')
+			let resName = if colonIdx > 0 {
+				pol.Slice(0, colonIdx)
+			} else {
+				defaultResource
+			}
+			let actName = if colonIdx > 0 && colonIdx + 1 < pol.Len() {
+				pol.Slice(colonIdx + 1, pol.Len())
+			} else {
+				pol
+			}
+			match policyOpt {
+				.Some(pe) => {
+					match pe.Authorize(ctx, resName, actName) {
+						.Ok(_) => {
+							if let .Some(audit) = auditOpt {
+								_ = audit.Append(tsec.AuditEvent.FromContext(
+									ctx,
+									auditAction,
+									resName,
+									resourceId,
+									"allow",
+									"policy:" + pol,
+								))
+							}
+							.Ok(.())
+						}
+						.Err(e) => {
+							if let .Some(audit) = auditOpt {
+								_ = audit.Append(tsec.AuditEvent.FromContext(
+									ctx,
+									auditAction,
+									resName,
+									resourceId,
+									"deny",
+									e.code + ":" + pol,
+								))
+							}
+							.Err(e)
+						}
+					}
+				}
+				.None => {
+					// Fail-closed fallback when no PolicyEngine is attached: actor must explicitly hold
+					// the policy role (or "admin" role); never silently allow!
+					if actor.HasRole(pol) || actor.HasRole("admin") {
+						if let .Some(audit) = auditOpt {
+							_ = audit.Append(tsec.AuditEvent.FromContext(ctx, auditAction, resName, resourceId, "allow", "scope:" + pol))
+						}
+						.Ok(.())
+					} else {
+						if let .Some(audit) = auditOpt {
+							_ = audit.Append(tsec.AuditEvent.FromContext(
+								ctx,
+								auditAction,
+								resName,
+								resourceId,
+								"deny",
+								"missing_policy:" + pol,
+							))
+						}
+						.Err(tcore.ArborError.Forbidden(
+							"POLICY_DENIED",
+							"arbor: actor lacks required policy '" + pol + "' for " + resourceId,
+						))
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Lifecycle and message events delivered to `WsHandler` on an upgraded RFC 6455 session.
+pub enum WsEvent {
+	/// Connection upgraded (`101 Switching Protocols`) and authenticated cleanly.
+	Connected
+	/// Complete UTF-8 text message received from client.
+	Text(String)
+	/// Complete binary message received from client.
+	Binary(List[U8])
+	/// Ping control frame received (server also automatically replies with RFC 6455 Pong).
+	Ping(List[U8])
+	/// Pong control frame received from client.
+	Pong(List[U8])
+	/// Close handshake completed or connection terminated (`(code, reason)`).
+	Closed(I64, String)
+}
+
+/// Wire opcode constants passed to `WsSession`'s transport callback.
+pub const WS_OP_TEXT: U8 = 0x1u8
+pub const WS_OP_BINARY: U8 = 0x2u8
+pub const WS_OP_CLOSE: U8 = 0x8u8
+pub const WS_OP_PING: U8 = 0x9u8
+pub const WS_OP_PONG: U8 = 0xAu8
+
+/// Ergonomic RFC 6455 WebSocket session bound to an authenticated `RequestContext`.
+pub struct WsSession {
+	id: I64
+	path: String
+	ctx: dyn tcore.RequestContext
+	sendFrameFn: (U8, Slice[U8]) -> Unit ! tcore.ArborError
+	closeFn: (I64, String) -> Unit
+	closed: ^atomic.Bool
+}
+
+def WsSession {
+	/// Constructs a `WsSession` backed by transport send/close closures (also handy in unit tests).
+	pub fun New(
+		id: I64,
+		path: String,
+		ctx: dyn tcore.RequestContext,
+		sendFrameFn: (U8, Slice[U8]) -> Unit ! tcore.ArborError,
+		closeFn: (I64, String) -> Unit,
+	) -> WsSession {
+		WsSession{
+			id: id
+			path: path
+			ctx: ctx
+			sendFrameFn: sendFrameFn
+			closeFn: closeFn
+			closed: box atomic.Bool.New(false)
+		}
+	}
+
+	/// Returns the unique connection session ID.
+	pub fun Id(self) -> I64 {
+		self.id
+	}
+
+	/// Returns the matched WebSocket endpoint path.
+	pub fun Path(self) -> String {
+		self.path
+	}
+
+	/// Returns the authenticated `RequestContext` (trace ID, tenant, actor, path/query params, headers).
+	pub fun Context(self) -> dyn tcore.RequestContext {
+		self.ctx
+	}
+
+	/// Returns `true` if this session has been closed.
+	pub fun IsClosed(self) -> Bool {
+		(*self.closed).Load()
+	}
+
+	/// Sends an unmasked server-to-client RFC 6455 UTF-8 text frame.
+	pub fun SendText(self, text: String) -> Unit ! tcore.ArborError {
+		if (*self.closed).Load() {
+			return .Err(tcore.ArborError.Conflict("WS_CLOSED", "arbor: WebSocket session is already closed"))
+		}
+		let f = self.sendFrameFn
+		f(WS_OP_TEXT, text.Bytes())
+	}
+
+	/// Sends an unmasked server-to-client RFC 6455 binary frame.
+	pub fun SendBinary(self, data: Slice[U8]) -> Unit ! tcore.ArborError {
+		if (*self.closed).Load() {
+			return .Err(tcore.ArborError.Conflict("WS_CLOSED", "arbor: WebSocket session is already closed"))
+		}
+		let f = self.sendFrameFn
+		f(WS_OP_BINARY, data)
+	}
+
+	/// Sends an RFC 6455 Ping control frame (`<= 125` bytes).
+	pub fun SendPing(self, payload: Slice[U8]) -> Unit ! tcore.ArborError {
+		if (*self.closed).Load() {
+			return .Err(tcore.ArborError.Conflict("WS_CLOSED", "arbor: WebSocket session is already closed"))
+		}
+		if payload.Len() > 125 {
+			return .Err(tcore.ArborError.BadRequest("WS_CONTROL_TOO_LARGE", "arbor: Ping payload exceeds 125 bytes"))
+		}
+		let f = self.sendFrameFn
+		f(WS_OP_PING, payload)
+	}
+
+	/// Sends an RFC 6455 Pong control frame (`<= 125` bytes).
+	pub fun SendPong(self, payload: Slice[U8]) -> Unit ! tcore.ArborError {
+		if (*self.closed).Load() {
+			return .Err(tcore.ArborError.Conflict("WS_CLOSED", "arbor: WebSocket session is already closed"))
+		}
+		if payload.Len() > 125 {
+			return .Err(tcore.ArborError.BadRequest("WS_CONTROL_TOO_LARGE", "arbor: Pong payload exceeds 125 bytes"))
+		}
+		let f = self.sendFrameFn
+		f(WS_OP_PONG, payload)
+	}
+
+	/// Sends an RFC 6455 Close control frame (`code`, `reason`) and closes the underlying session (idempotent).
+	pub fun Close(self, code: I64, reason: String) {
+		let prev = (*self.closed).Swap(true)
+		if !prev {
+			let f = self.closeFn
+			f(code, reason)
+		}
+	}
+}
+
+/// Callback invoked for lifecycle and message events on an upgraded `WsSession`.
+pub type WsHandler = (WsSession, WsEvent) -> Unit
+
+/// Optional per-endpoint WebSocket settings (subprotocol, Origin allowlist, frame size budget).
+pub struct WsRouteOptions {
+	pub subprotocol: String = ""
+	pub maxFrameBytes: I64 = DEFAULT_ARBOR_WS_MAX_FRAME_BYTES
+	pub allowedOrigins: List[String] = []
+	pub moduleName: String = "ws"
+}
+
+def WsRouteOptions {
+	/// Returns default bounded WebSocket endpoint options (`64 KiB` max frame, no subprotocol).
+	pub fun Default() -> WsRouteOptions {
+		WsRouteOptions{}
+	}
+}
+
+/// Public introspection metadata describing a registered WebSocket endpoint.
+pub struct WsRouteMeta {
+	pub path: String
+	pub moduleName: String
+	pub subprotocol: String
+	pub maxFrameBytes: I64
+	pub isPublic: Bool
+	pub policyName: String
+	pub publicReason: String
+}
+
+internal struct RegisteredWsRoute {
+	meta: WsRouteMeta
+	authMode: EndpointAuthMode
+	allowedOrigins: List[String]
+	handler: WsHandler
+}
+
+/// Checks `Origin` header against `allowedOrigins` (empty allowlist permits missing or loopback/any origin;
+/// non-empty allowlist strictly requires exact case-insensitive match).
+pub fun IsWsOriginAllowed(origin: String, allowedOrigins: List[String]) -> Bool {
+	if allowedOrigins.Len() == 0 {
+		return true
+	}
+	let norm = origin.Trim().ToAsciiLower()
+	if norm.Len() == 0 {
+		return false
+	}
+	var i: I64 = 0
+	for i < allowedOrigins.Len() {
+		if allowedOrigins[i].Trim().ToAsciiLower() == norm {
+			return true
+		}
+		i += 1
+	}
+	false
+}

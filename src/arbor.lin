@@ -1,0 +1,194 @@
+//! `arbor`: AI-native, stateless-first full-stack web framework for Lin (`Spec 86`).
+//!
+//! ## 6-Layer Acyclic Module Architecture (Idiomatic Lin Subpackages)
+//! - `arbor.core`: `ArborError`, `ProblemDetail`, `RequestContext`, `Principal`, `ArborConfig`, `RecordMeta`, `ArborLogger`, `McpToolAdapter`/`KnowledgeStore`/`AiProvider`
+//! - `arbor.security`: `CryptoProfile`, `StandardProfile`, `SessionTokenCodec`, `StatelessTokenCodec`, `PasswordPolicy`, `PolicyEngine`, `AuditSink`, `AuditChain`
+//! - `arbor.data`: `StateStore`/`CacheStore`/`RateLimitStore`, `IdempotencyStore`, `DbMigrationExecutor`, `RunEmbeddedMigrations`, `TransactionalOutbox`, `ObjectStorage`, `StorageRegistry`
+//! - `arbor.web`: `SafeHtml`, `ViewEngine`, `HtmlViewEngine`, `ArborApp`, `RouteMeta`, `ApiSchemaSpec`, `RenderApiDocsHtml`, `BuildOpenApiJsonFull`, TypeScript SDK generator, graceful `SIGINT`/`SIGTERM` shutdown hooks
+//! - `arbor.install`: 5-layer hardened `/_install` wizard (`InstallWizard`, `InstallLockStore`, `FileInstallLockStore`, `MemoryInstallLockStore`, `InstallDbAdapter`)
+//! - `arbor.features`: opt-in `pro`, `gov-pqc`, and `micro` feature adapters (zero bytes when disabled)
+//!
+//! Root `import arbor` re-exports core types, DIP traits, constants, and helpers directly via
+//! explicit same-package `pub import` declarations (`Lin 0.22.0-rc.1`).
+
+// --- arbor.core ---
+pub import arbor.core {
+	AiProvider
+	AppEnv
+	AppendOnlyMeta
+	ApplyMemoryLimit
+	BaseColumnsSql
+	BaseIndexesSql
+	ClientMeta
+	ClientPlatform
+	CryptoProfileKind
+	CurrentMemoryLimitBytes
+	DEFAULT_TENANT_ID
+	DbDriverKind
+	FieldError
+	KnowledgeStore
+	MEMORY_LIMIT_UNLIMITED
+	McpToolAdapter
+	MemoryLimitResult
+	NewRecordMeta
+	OptionalColumnFlags
+	OptionalColumnsSql
+	PROBLEM_JSON_CONTENT_TYPE
+	ParseMemoryLimitBytes
+	ParseUrlQueryParams
+	Principal
+	ProblemDetail
+	RecordMeta
+	RedactSqlLiterals
+	RequestContext
+	SYSTEM_ACTOR_ID
+	ArborConfig
+	ArborError
+	ArborErrorKind
+	ArborRequestContext
+	TrustedProxyResolver
+	UiMode
+	UniqueActiveIndexSql
+	VERSION
+	ZeroizeBytes
+}
+
+// --- arbor.security ---
+pub import arbor.security {
+	AssertThreeOfficerSeparation
+	AuditChain
+	AuditEvent
+	AuditSink
+	Base64UrlEncode
+	CryptoProfile
+	PasswordPolicy
+	PolicyEngine
+	SessionTokenCodec
+	StandardProfile
+	StatelessTokenCodec
+}
+
+// --- arbor.data ---
+pub import arbor.data {
+	BucketRule
+	CacheStore
+	IdempotencyStore
+	JobEnvelope
+	JobQueue
+	LocalObjectStorage
+	ObjectStorage
+	RateLimitStore
+	StateStore
+	StorageRegistry
+}
+
+// --- arbor.web ---
+pub import arbor.web {
+	AccessLogMiddleware
+	AdminPortalStatus
+	ApiDocsConfig
+	ApiSchemaSpec
+	Audit
+	ClampCursorLimit
+	ComposeArborMiddlewares
+	ComputeAssetEtag
+	Controller
+	CorsConfig
+	CorsMiddleware
+	DefaultErrorCodes
+	DefaultSecurityHeaders
+	Delete
+	DrainArborApp
+	EmbeddedBundle
+	EmbeddedMountOptions
+	EncodeCursor
+	EndpointAuthMode
+	ErrorCodeSpec
+	FileResponseSpec
+	FormatSseFrame
+	GenerateAdapter
+	GenerateCspNonce
+	GenerateTsClient
+	GenerateTsTypes
+	Get
+	GuessMimeFromPath
+	HotReloadConfig
+	HotReloadManager
+	HotReloadMode
+	HotReloadReport
+	HotReloadStatus
+	HtmlViewEngine
+	IfNoneMatchMatches
+	InstallRouteHandler
+	McpTool
+	NormalizeEmbeddedAssetPath
+	Patch
+	Policy
+	Post
+	Public
+	Put
+	RequestTimingMiddleware
+	ResolveSafeStaticPath
+	RouteGroup
+	RouteMeta
+	SafeHtml
+	SchemaFieldSpec
+	SdkAdapterKind
+	SseHeartbeatFrame
+	Summary
+	ArborApp
+	ArborMiddleware
+	ArborRequest
+	ArborResponse
+	TsDtoSpec
+	TsEndpointSpec
+	TsFieldSpec
+	ViewEngine
+	Ws
+	WsEvent
+	WsHandler
+	WsRouteMeta
+	WsRouteOptions
+	WsSession
+}
+
+@When(BuildTarget.HAS_FS && BuildTarget.HAS_PROCESS)
+pub import arbor.web { ArborGen; ArborGenOptions }
+
+@When(BuildTarget.HAS_PROCESS && BuildTarget.HAS_THREADS && (BuildTarget.OS == .Windows || BuildTarget.IS_UNIX))
+pub import arbor.web { ShutdownHook; SpawnShutdownSignalWatcher }
+
+@When(BuildTarget.HAS_NET)
+pub import arbor.web { StdHttpAdapter; StdHttpServerOptions }
+
+@When(BuildTarget.Feature("smart-http"))
+pub import arbor.web { SmartHttpArborHandler }
+
+@When(BuildTarget.Feature("smart-http") && BuildTarget.HAS_NET)
+pub import arbor.web {
+	SmartHttpAdapter
+	SmartHttpAdapterConfig
+	SmartHttpTlcpHookConfig
+	SmartHttpTlsHookConfig
+}
+
+@When(BuildTarget.Feature("views-loom"))
+pub import arbor.web { AdminMetric; RenderAdminMetricCardSafe; RenderLoomAdminPortal }
+
+// --- arbor.install ---
+pub import arbor.install {
+	EmbeddedInstallDbAdapter
+	InstallDbAdapter
+	InstallLockStore
+	InstallWizard
+	InstallWizardConfig
+	MemoryInstallLockStore
+}
+
+@When(BuildTarget.HAS_FS)
+pub import arbor.install { DirInstallDbAdapter; FileInstallLockStore }
+
+/// Returns the semantic version string of `arbor`.
+pub fun Version() -> String {
+	VERSION
+}

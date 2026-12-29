@@ -1,0 +1,43 @@
+//! Zero-overhead stub when `smart-http` is enabled without `ws` or `HAS_NET`.
+
+@file:When(BuildTarget.Feature("smart-http") && !(BuildTarget.Feature("ws") && BuildTarget.HAS_NET))
+
+import dep_smart_http as smart_http
+import arbor.core as tcore
+
+internal struct ArborWsUpgradeBridge {}
+
+internal fun NewArborWsUpgradeBridge(_app: ArborApp) -> ArborWsUpgradeBridge {
+	ArborWsUpgradeBridge{}
+}
+
+internal fun WsUpgradeCount(_bridge: ArborWsUpgradeBridge) -> I64 {
+	0
+}
+
+internal fun TryPrepareWsUpgrade(
+	_bridge: ArborWsUpgradeBridge,
+	_app: ArborApp,
+	_ctx: dyn tcore.RequestContext,
+	_prodMode: Bool,
+	var _httpCtx: smart_http.RequestCtx,
+) -> Bool {
+	false
+}
+
+@When(BuildTarget.HAS_NET)
+internal fun AttachArborWsBridge(
+	_bridge: ArborWsUpgradeBridge,
+	srv: smart_http.SmartHttpServer,
+	userUpgradeCb: ?smart_http.UpgradeCallback,
+	userFrameCb: ?smart_http.UpgradedFrameCallback,
+) -> smart_http.SmartHttpServer {
+	var out = srv
+	if let .Some(ucb) = userUpgradeCb {
+		out = out.WithUpgradeHandler(ucb)
+	}
+	if let .Some(fcb) = userFrameCb {
+		out = out.WithUpgradedFrameHandler(fcb)
+	}
+	out
+}

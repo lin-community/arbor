@@ -1,0 +1,245 @@
+//! Sans-IO `SmartHttpArborHandler` bridging `ArborApp` onto `smart-http`'s `HttpHandler` trait.
+//!
+//! Features:
+//! - Fast-path `/healthz` & `/readyz` bypass ahead of `ArborRequestContext` and `AuthenticateDualTrack`,
+//!   writing exact JSON probe payloads and security headers directly to pooled `smart_http.RequestCtx`
+//!   with zero intermediate `Map` allocations.
+//! - Zero-copy static/file streaming via `smart_http.RequestCtx.SendFileRange` (kernel `sendfile(2)`
+//!   on TCP, bounded 32 KiB chunked streaming on TLS/TLCP) while preserving all security headers.
+//! - Zero-leak `RequestCtxPool` isolation (never retains references to `smart_http.RequestCtx`).
+
+@file:When(BuildTarget.Feature("smart-http"))
+
+import core.atomic
+import dep_smart_http as smart_http
+import std.time
+import arbor.core as tcore
+import arbor.security as tsec
+
+const FAST_DEFAULT_CSP: String = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+const FAST_HEALTHZ_BODY: String = #"{"status":"ok","version":""# + tcore.VERSION + "\"}"
+const FAST_READYZ_BODY: String = #"{"status":"ready"}"#
+
+/// Sans-IO `smart_http.HttpHandler` adapter bridging `ArborApp` routes and middlewares onto `smart-http`.
+pub struct SmartHttpArborHandler {
+	app: ArborApp
+	resolver: tcore.TrustedProxyResolver
+	requestBudget: time.Duration
+	authCodec: ?dyn tsec.SessionTokenCodec
+	sessionCookieName: String
+	csrfCookieName: String
+	prodMode: Bool
+	wsBridge: ArborWsUpgradeBridge
+	fastProbeHits: ^atomic.I64
+	authDispatches: ^atomic.I64
+	sendFileHits: ^atomic.I64
+}
+
+def SmartHttpArborHandler {
+	/// Builds a Sans-IO `SmartHttpArborHandler` for `app`.
+	pub fun New(
+		app: ArborApp,
+		requestBudget: time.Duration,
+		authCodec: ?dyn tsec.SessionTokenCodec,
+		sessionCookieName: String,
+		csrfCookieName: String,
+	) -> SmartHttpArborHandler ! tcore.ArborError {
+		let cfg = app.Config()
+		let resolver = try tcore.TrustedProxyResolver.FromCidrs(cfg.trustedProxies)
+		let budget = if requestBudget.IsZero() || requestBudget.IsNegative() {
+			time.Duration.FromSeconds(30)
+		} else {
+			requestBudget
+		}
+		.Ok(SmartHttpArborHandler{
+			app: app
+			resolver: resolver
+			requestBudget: budget
+			authCodec: authCodec
+			sessionCookieName: if sessionCookieName.Len() > 0 {
+				sessionCookieName
+			} else {
+				"arbor_session"
+			}
+			csrfCookieName: if csrfCookieName.Len() > 0 {
+				csrfCookieName
+			} else {
+				"arbor_csrf"
+			}
+			prodMode: cfg.env == tcore.AppEnv.Prod
+			wsBridge: NewArborWsUpgradeBridge(app)
+			fastProbeHits: box atomic.I64.New(0)
+			authDispatches: box atomic.I64.New(0)
+			sendFileHits: box atomic.I64.New(0)
+		})
+	}
+
+	internal fun WsBridge(self) -> ArborWsUpgradeBridge {
+		self.wsBridge
+	}
+
+	/// Returns how many connections upgraded to RFC 6455 WebSocket on this port.
+	pub fun WsUpgradeCount(self) -> I64 {
+		WsUpgradeCount(self.wsBridge)
+	}
+
+	/// Returns how many `/healthz` / `/readyz` requests executed on the zero-context fast path.
+	pub fun FastProbeCount(self) -> I64 {
+		(*self.fastProbeHits).Load()
+	}
+
+	/// Returns how many requests executed through `ArborRequestContext` and optional dual-track auth.
+	pub fun AuthDispatchCount(self) -> I64 {
+		(*self.authDispatches).Load()
+	}
+
+	/// Returns how many file responses streamed through `smart-http` zero-copy `SendFile`.
+	pub fun SendFileCount(self) -> I64 {
+		(*self.sendFileHits).Load()
+	}
+
+	/// Converts this handler into a `smart_http.HttpHandlerFn` closure (composable with `smart_http.ApplyMiddlewares`).
+	pub fun AsHandlerFn(self) -> smart_http.HttpHandlerFn {
+		(var ctx: smart_http.RequestCtx) => { self.ServeHttp(var ctx) }
+	}
+
+	fun WriteFastSecurityHeaders(self, var ctx: smart_http.RequestCtx, enableHsts: Bool) {
+		ctx.SetHeader("Content-Security-Policy", FAST_DEFAULT_CSP)
+		ctx.SetHeader("X-Frame-Options", "DENY")
+		ctx.SetHeader("X-Content-Type-Options", "nosniff")
+		ctx.SetHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+		ctx.SetHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if enableHsts {
+			ctx.SetHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+	}
+}
+
+def SmartHttpArborHandler: smart_http.HttpHandler {
+	/// Dispatches `ctx` onto `ArborApp`, executing `/healthz` and `/readyz` on a zero-context fast path
+	/// and preserving full `RequestCtxPool` zero-leak isolation.
+	pub fun ServeHttp(self, var ctx: smart_http.RequestCtx) {
+		let isGet = match ctx.Method() {
+			.Get => true
+			_ => false
+		}
+		if isGet {
+			let p = ctx.Path()
+			if p == "/healthz" {
+				_ = (*self.fastProbeHits).FetchAdd(1)
+				self.WriteFastSecurityHeaders(var ctx, false)
+				ctx.Json(200, FAST_HEALTHZ_BODY)
+				return
+			}
+			if p == "/readyz" {
+				_ = (*self.fastProbeHits).FetchAdd(1)
+				let lc = self.app.Lifecycle()
+				if lc == LifecycleState.Ready {
+					self.WriteFastSecurityHeaders(var ctx, false)
+					ctx.Json(200, FAST_READYZ_BODY)
+				} else {
+					self.WriteFastSecurityHeaders(var ctx, self.prodMode)
+					ctx.Json(503, #"{"status":""# + lc.ToString() + "\"}")
+				}
+				return
+			}
+		}
+
+		_ = (*self.authDispatches).FetchAdd(1)
+		let hdrs = Map[String, String].New()
+		let rawHdrs = ctx.Headers()
+		var hasAuthHeader = false
+		var i: I64 = 0
+		for i < rawHdrs.Len() {
+			let entry = rawHdrs[i]
+			hdrs.Set(entry.name, entry.value)
+			if !hasAuthHeader &&
+					(tcore.AsciiEqualFold(entry.name, "authorization") || tcore.AsciiEqualFold(entry.name, "cookie")) {
+				hasAuthHeader = true
+			}
+			i += 1
+		}
+		let peerIp = if ctx.RemoteAddr().Len() > 0 {
+			ctx.RemoteAddr()
+		} else {
+			"127.0.0.1"
+		}
+		let methodStr = ctx.Method().AsStr()
+		let arborCtx = tcore.ArborRequestContext.New(peerIp, hdrs, self.resolver, self.requestBudget)
+		if hasAuthHeader {
+			if let .Some(codec) = self.authCodec {
+				if let .Ok(ar) = tsec.AuthenticateDualTrack(codec, methodStr, hdrs, self.sessionCookieName, self.csrfCookieName) {
+					arborCtx.SetActor(ar.principal)
+				}
+			}
+		}
+
+		// Zero-overhead single-port WebSocket upgrade intercept (only entered when Upgrade header is present).
+		if isGet && ctx.HasUpgradeHeader() {
+			if TryPrepareWsUpgrade(self.wsBridge, self.app, arborCtx, self.prodMode, var ctx) {
+				return
+			}
+		}
+
+		let bodyStr = if ctx.Body().Len() > 0 {
+			ctx.BodyString()
+		} else {
+			""
+		}
+		let path = ctx.Path()
+		let rawQuery = ctx.RawQuery()
+		let dispatchPath = if rawQuery.Len() > 0 {
+			path + "?" + rawQuery
+		} else {
+			path
+		}
+		let resp = self.app.Dispatch(arborCtx, methodStr, dispatchPath, bodyStr)
+
+		// Zero-copy static/download streaming via smart-http `SendFileRange` (bypasses heap buffering).
+		if let .Some(spec) = resp.sendFile {
+			for k in resp.headers.Keys() {
+				if let .Some(v) = resp.headers.Get(k) {
+					ctx.SetHeader(k, v)
+				}
+			}
+			match ctx.SendFileRange(resp.status, spec.path, spec.offset, spec.count, resp.contentType) {
+				.Ok(_) => {
+					_ = (*self.sendFileHits).FetchAdd(1)
+					return
+				}
+				.Err(httpErr) => {
+					let arborErr = if httpErr.statusCode == 404 {
+						tcore.ArborError.NotFound("FILE_NOT_FOUND", "arbor: static file not found")
+					} else if httpErr.statusCode >= 400 && httpErr.statusCode < 500 {
+						tcore.ArborError.BadRequest("INVALID_FILE_TARGET", httpErr.message)
+					} else {
+						tcore.ArborError.Internal("SENDFILE_FAILED", httpErr.message)
+					}
+					let errResp = ProblemResponse(arborErr, path, arborCtx.TraceId(), self.prodMode)
+					ctx.SetStatus(errResp.status)
+					ctx.SetContentType(errResp.contentType)
+					for k in errResp.headers.Keys() {
+						if let .Some(v) = errResp.headers.Get(k) {
+							ctx.SetHeader(k, v)
+						}
+					}
+					ctx.WriteBytes(errResp.body.Bytes())
+					return
+				}
+			}
+		}
+
+		ctx.SetStatus(resp.status)
+		if resp.contentType.Len() > 0 {
+			ctx.SetContentType(resp.contentType)
+		}
+		for k in resp.headers.Keys() {
+			if let .Some(v) = resp.headers.Get(k) {
+				ctx.SetHeader(k, v)
+			}
+		}
+		if resp.body.Len() > 0 {
+			ctx.WriteBytes(resp.body.Bytes())
+		}
+	}
+}

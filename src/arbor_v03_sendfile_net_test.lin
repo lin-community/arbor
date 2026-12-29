@@ -1,0 +1,185 @@
+//! Live TCP loopback E2E tests for `arbor 0.3.1` zero-copy `SendFile` / `SendFileRange` via
+//! `SmartHttpAdapter` (`smart-http ^0.1.0`) and `StdHttpAdapter` fallback parity.
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.Feature("smart-http") && BuildTarget.HAS_NET && BuildTarget.HAS_FS)
+
+import std.fs
+import std.http
+import std.net
+import std.testing
+import std.time
+import arbor.core as tcore
+import arbor.web as tweb
+
+fun MakePatternBytesV31(n: I64, seed: U8) -> List[U8] {
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 31 + seed as I64 & 0xFF) as U8)
+		i += 1
+	}
+	out
+}
+
+fun ReadHttpRespSplitV31(var tcp: net.TcpStream, expectedBodyLen: I64) -> struct(String, List[U8]) ! String {
+	tcp.SetReadTimeout(time.Duration.FromMillis(4000))
+	let buf = List[U8].WithCapacity(expectedBodyLen + 1024)
+	var headerEnd: I64 = -1
+	for true {
+		if headerEnd < 0 && buf.Len() >= 4 {
+			var i: I64 = 0
+			for i + 3 < buf.Len() {
+				if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+					headerEnd = i + 4
+					break
+				}
+				i += 1
+			}
+		}
+		if headerEnd >= 0 && buf.Len() - headerEnd >= expectedBodyLen {
+			break
+		}
+		match tcp.Read(buf, 16_384) {
+			.Ok(n) => {
+				if n == 0 {
+					return .Err("unexpected eof before full response body")
+				}
+			}
+			.Err(e) => return .Err(e.message)
+		}
+	}
+	let headStr = String.FromBytes(buf.AsSlice()[0..headerEnd])
+	let bodyOut = List[U8].WithCapacity(expectedBodyLen)
+	let bodySlice = buf.AsSlice()[headerEnd..headerEnd + expectedBodyLen]
+	var k: I64 = 0
+	for k < bodySlice.Len() {
+		bodyOut.Push(bodySlice[k])
+		k += 1
+	}
+	.Ok(.(headStr, bodyOut))
+}
+
+@Test
+fun TestV031_SmartHttpZeroCopySendFileStaticRangeAndStdFallback(t: ^testing.Test) {
+	let tmpDir = t.TempDir()
+	let binPath = tmpDir + "/bundle.bin"
+	let fileData = MakePatternBytesV31(98_304, 17u8)
+	_ = t.AssertOk(fs.WriteBytes(binPath, fileData.AsSlice()))
+
+	let app = t.AssertOk(tweb.ArborApp.New(tcore.ArborConfig.Default()))
+	_ = t.AssertOk(app.RegisterStaticDir("/assets", tmpDir, "public, max-age=3600"))
+	_ = t.AssertOk(app.RegisterRoute(tweb.RouteMeta{
+		method: "GET"
+		path: "/api/v1/download"
+		moduleName: "files"
+		handlerName: "files.Download"
+		isPublic: true
+	}) { _ctx, _body =>
+		let resp = try tweb.ArborResponse.File(binPath, "application/octet-stream")
+		.Ok(resp.WithAttachmentFilename("export.bin"))
+	})
+	_ = t.AssertOk(app.RegisterRoute(
+		tweb.RouteMeta{
+			method: "GET"
+			path: "/api/v1/range"
+			moduleName: "files"
+			handlerName: "files.Range"
+			isPublic: true
+		},
+		(_ctx, _body) => tweb.ArborResponse.FileRange(206, binPath, 1024, 4096, "application/octet-stream"),
+	))
+	_ = t.AssertOk(app.GetPublic("/api/v1/echo/:id", "live param+query test") { ctx, _ =>
+		let id = ctx.Param("id") ?? ""
+		let page = ctx.QueryOr("page", "1")
+		.Ok(tweb.ArborResponse.Json(200, #"{"id":""# + id + #"","page":""# + page + "\"}"))
+	})
+	app.MarkReady()
+
+	var adapter = t.AssertOk(tweb.SmartHttpAdapter.New(app, tweb.SmartHttpAdapterConfig.Default()))
+	_ = t.AssertOk(adapter.Listen("127.0.0.1", 0u16))
+	_ = t.AssertOk(adapter.Start())
+	defer {
+		adapter.Shutdown()
+	}
+
+	let addr = t.AssertSome(net.SocketAddr.Parse("127.0.0.1:" + adapter.BoundPort().ToString()))
+	var cli = t.AssertOk(net.TcpStream.Connect(addr))
+	defer {
+		cli.Close()
+	}
+
+	// 1. Static directory zero-copy SendFile (96 KiB) with security headers + Cache-Control.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /assets/bundle.bin HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let .(h1, b1) = t.AssertOk(ReadHttpRespSplitV31(var cli, 98_304))
+	t.Assert(h1.Contains("HTTP/1.1 200 OK"), "static SendFile -> 200 OK")
+	t.Assert(h1.Contains("Content-Length: 98304"), "exact Content-Length header")
+	t.Assert(h1.Contains("X-Content-Type-Options: nosniff"), "preserves nosniff")
+	t.Assert(h1.Contains("X-Frame-Options: DENY"), "preserves X-Frame-Options")
+	t.Assert(h1.Contains("Cache-Control: public, max-age=3600"), "preserves Cache-Control")
+	t.Equal(b1.Len(), 98_304, "received full 96 KiB body")
+	t.Equal(b1[0], fileData[0], "first byte matches")
+	t.Equal(b1[49_152], fileData[49_152], "mid byte matches")
+	t.Equal(b1[98_303], fileData[98_303], "last byte matches")
+
+	// 2. HEAD on same keep-alive connection returns exact Content-Length with zero body bytes.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "HEAD /assets/bundle.bin HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let .(hHead, _) = t.AssertOk(ReadHttpRespSplitV31(var cli, 0))
+	t.Assert(hHead.Contains("HTTP/1.1 200 OK"), "HEAD static -> 200 OK")
+	t.Assert(hHead.Contains("Content-Length: 98304"), "HEAD reports exact file Content-Length")
+
+	// 3. Explicit attachment download route.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /api/v1/download HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let .(hDl, bDl) = t.AssertOk(ReadHttpRespSplitV31(var cli, 98_304))
+	t.Assert(hDl.Contains(#"Content-Disposition: attachment; filename="export.bin""#), "attachment header set")
+	t.Equal(bDl[777], fileData[777], "download body byte-exact")
+
+	// 4. Byte-range 206 Partial Content via SendFileRange.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /api/v1/range HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let .(hRange, bRange) = t.AssertOk(ReadHttpRespSplitV31(var cli, 4096))
+	t.Assert(hRange.Contains("HTTP/1.1 206 Partial Content"), "range -> 206 Partial Content")
+	t.Assert(hRange.Contains("Content-Length: 4096"), "range Content-Length = 4096")
+	t.Equal(bRange[0], fileData[1024], "range start byte matches offset 1024")
+	t.Equal(bRange[4095], fileData[5119], "range end byte matches offset 5119")
+
+	// 5. Missing file returns RFC 9457 404 ProblemDetail without crashing or closing keep-alive.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /assets/does-not-exist.bin HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let missingResp = t.AssertOk(ReadUntilContainsV3(var cli, "FILE_NOT_FOUND", 4096))
+	t.Assert(missingResp.Contains("HTTP/1.1 404 Not Found"), "missing SendFile -> 404 ProblemDetail")
+
+	// 6. Encoded path traversal blocked with 403 before touching filesystem.
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /assets/%2e%2e/secret.txt HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let travResp = t.AssertOk(ReadUntilContainsV3(var cli, "STATIC_PATH_TRAVERSAL", 4096))
+	t.Assert(travResp.Contains("HTTP/1.1 403 Forbidden"), "encoded traversal -> 403 Forbidden")
+
+	// 7. Live TCP :id path param + ?page= query param on the same keep-alive socket!
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /api/v1/echo/ord_77?page=5 HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let echoResp = t.AssertOk(ReadUntilContainsV3(var cli, #"{"id":"ord_77","page":"5"}"#, 4096))
+	t.Assert(echoResp.Contains("HTTP/1.1 200 OK"), "live SmartHttpAdapter :id + ?page= -> 200 OK")
+
+	// 8. Follow-up /healthz on the same keep-alive socket proves zero framing corruption after SendFile.
+	let expectedHealth = #"{"status":"ok","version":""# + tcore.VERSION + "\"}"
+	_ = t.AssertOk(WriteAllTcpV3(var cli, "GET /healthz HTTP/1.1\r\nHost: arbor.local\r\n\r\n".Bytes()))
+	let afterHealth = t.AssertOk(ReadUntilContainsV3(var cli, expectedHealth, 4096))
+	t.Assert(afterHealth.Contains("HTTP/1.1 200 OK"), "keep-alive socket remains healthy after SendFile")
+	t.Equal(adapter.SendFileCount(), 4, "recorded 4 zero-copy SendFile transfers (GET+HEAD+download+range)")
+
+	// 8. StdHttpAdapter fallback serves exact range & 404 parity.
+	let stdAdapter = t.AssertOk(tweb.StdHttpAdapter.New(app, tweb.StdHttpServerOptions.Default()))
+	let stdRange = stdAdapter.HandleStdRequest(http.Request{
+		method: "GET"
+		path: "/api/v1/range"
+		headers: Map[String, String].New()
+		body: ""
+	})
+	t.Equal(stdRange.status, 206, "StdHttpAdapter fallback range -> 206")
+	t.Equal(stdRange.body.Bytes().Len(), 4096, "StdHttpAdapter fallback range len = 4096")
+	t.Equal(stdRange.body.Bytes()[0], fileData[1024], "StdHttpAdapter range byte matches")
+
+	let stdMissing = stdAdapter.HandleStdRequest(http.Request{
+		method: "GET"
+		path: "/assets/missing.bin"
+		headers: Map[String, String].New()
+		body: ""
+	})
+	t.Equal(stdMissing.status, 404, "StdHttpAdapter missing file -> 404 ProblemDetail")
+}

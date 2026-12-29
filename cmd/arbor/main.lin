@@ -1,0 +1,73 @@
+//! `arbor` production CLI entry point (`version`, `new`, `g module`, `db`, `sdk gen`, `add k8s`, `introspect`, `check --strict`, `compliance check`, `docs gen`).
+
+import std.os
+import arbor
+
+fun PrintUsage() {
+	Println("arbor " + arbor.VERSION + " — AI-native, stateless-first full-stack web framework for Lin")
+	Println("")
+	Println("Usage:")
+	Println("  arbor <command> [options]")
+	Println("")
+	Println("Commands:")
+	Println("  version                                          Print arbor framework version")
+	Println("  help                                             Show this usage guide")
+	Println("  new <app> [--preset starter|lego|pro|gov-pqc|minimal]")
+	Println("            [--ui html|api|spa] [--db lindb|postgres|mysql|sqlite]")
+	Println("                                                   Scaffold a vertical-slice arbor application")
+	Println("  g module <name> [--fields col:type,...]          Generate 8-file vertical slice + rolling migration + 8 security tests")
+	Println("  db <check-rolling|status|migrate> [dir]          Run @Embed rolling migration checks & migrations")
+	Println("  sdk gen --lang ts [--adapter fetch|uni|taro]     Generate zero-dependency TypeScript client SDK")
+	Println("  add k8s [--out deploy/k8s]                       Generate opt-in minimal Kubernetes manifests")
+	Println("  introspect --json [dir]                          Emit deterministic Spec 86 §3.2 JSON architecture graph")
+	Println("  check --strict [--target server|wasm] [dir]      Run ARBOR001-ARBOR010 static guardrails & sandbox checks")
+	Println("  compliance check --profile mlps3                 Run MLPS3 8-domain compliance check (--format json|sarif)")
+	Println("  docs gen [dir] [--out docs/generated] [--check]  Generate 4 zero-drift internal Markdown docs")
+	Println("")
+	Println("Quickstart:")
+	Println("  arbor new hello-app && cd hello-app && lin fetch . && lin run .")
+	Println("  Run `arbor <command> --help` for detailed options and examples.")
+}
+
+fun Main() {
+	let args = os.Args()
+	if args.Len() < 2 {
+		PrintUsage()
+		return
+	}
+	let cmd = args[1]
+	if cmd == "version" || cmd == "--version" || cmd == "-V" {
+		Println("arbor " + arbor.VERSION)
+		return
+	}
+	if cmd == "help" || cmd == "--help" || cmd == "-h" {
+		PrintUsage()
+		return
+	}
+	let code = if cmd == "new" {
+		CmdNew(args)
+	} else if cmd == "g" || cmd == "generate" {
+		CmdGenerateModule(args)
+	} else if cmd == "db" {
+		CmdDb(args)
+	} else if cmd == "sdk" {
+		CmdSdkGen(args)
+	} else if cmd == "add" {
+		CmdAdd(args)
+	} else if cmd == "introspect" {
+		CmdIntrospect(args)
+	} else if cmd == "check" {
+		CmdCheck(args)
+	} else if cmd == "compliance" {
+		CmdCompliance(args)
+	} else if cmd == "docs" {
+		CmdDocs(args)
+	} else {
+		Println("arbor: unknown command '" + cmd + "'")
+		PrintUsage()
+		2
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+}

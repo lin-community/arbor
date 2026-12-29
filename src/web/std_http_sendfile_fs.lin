@@ -1,0 +1,82 @@
+//! Filesystem-backed `SendFile` fallback for `StdHttpAdapter` (`BuildTarget.HAS_NET && BuildTarget.HAS_FS`).
+
+@file:When(BuildTarget.HAS_NET && BuildTarget.HAS_FS)
+
+import std.fs
+import std.http
+import arbor.core as tcore
+
+internal fun SendFileFallbackToStdHttp(resp: ArborResponse, spec: FileResponseSpec) -> http.Response {
+	let meta = match fs.Stat(spec.path) {
+		.Ok(m) => m
+		.Err(e) => {
+			let err = match e.kind {
+				.NotFound => tcore.ArborError.NotFound("FILE_NOT_FOUND", "arbor: static file not found")
+				_ => tcore.ArborError.Internal("SENDFILE_IO_ERROR", e.message)
+			}
+			return ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+		}
+	}
+	if !meta.isFile {
+		let err = tcore.ArborError.BadRequest("INVALID_FILE_TARGET", "arbor: sendfile target is not a regular file")
+		return ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+	}
+	let effectiveCount = if spec.offset >= meta.size {
+		0
+	} else if spec.count < 0 || spec.offset + spec.count > meta.size {
+		meta.size - spec.offset
+	} else {
+		spec.count
+	}
+	var body = ""
+	if effectiveCount > 0 {
+		var f = match fs.File.Open(spec.path) {
+			.Ok(file) => file
+			.Err(e) => {
+				let err = tcore.ArborError.Internal("SENDFILE_OPEN_ERROR", e.message)
+				return ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+			}
+		}
+		defer {
+			f.Close()
+		}
+		if spec.offset > 0 {
+			if let .Err(e) = f.Seek(.Start(spec.offset)) {
+				let err = tcore.ArborError.Internal("SENDFILE_SEEK_ERROR", e.message)
+				return ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+			}
+		}
+		let buf = List[U8].WithCapacity(effectiveCount)
+		var remaining = effectiveCount
+		for remaining > 0 {
+			let want = if remaining > 32_768 {
+				32_768
+			} else {
+				remaining
+			}
+			match f.Read(buf, want) {
+				.Ok(n) => {
+					if n == 0 {
+						break
+					}
+					remaining -= n
+				}
+				.Err(e) => {
+					let err = tcore.ArborError.Internal("SENDFILE_READ_ERROR", e.message)
+					return ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+				}
+			}
+		}
+		body = String.FromBytes(buf.AsSlice())
+	}
+	var out = http.Response.New(resp.status, StdHttpStatusReason(resp.status), body)
+	if resp.contentType.Len() > 0 {
+		_ = out.SetHeader("Content-Type", resp.contentType)
+	}
+	for k in resp.headers.Keys() {
+		if let .Some(v) = resp.headers.Get(k) {
+			_ = out.SetHeader(k, v)
+		}
+	}
+	out
+}

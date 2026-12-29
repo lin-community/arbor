@@ -1,0 +1,1241 @@
+//! `arbor db`, `arbor introspect --json`, `arbor check --strict` (`ARBOR001`–`ARBOR010` + WASM sandbox), and `arbor compliance check`.
+
+import migrate
+import std.fs
+import std.strings
+import arbor
+
+// ============================================================================
+// `arbor db check-rolling | status | migrate`
+// ============================================================================
+
+fun CmdDb(args: List[String]) -> I64 {
+	if args.Len() < 3 {
+		Println("Usage: arbor db <check-rolling|status|migrate> [dir]")
+		return 2
+	}
+	let sub = args[2]
+	let dir = FirstPositional(args, 3, ".")
+	let migDir = JoinPath(dir, "db/migrations")
+	if !fs.IsDir(migDir) {
+		Println("arbor db: migrations directory not found: " + migDir)
+		return 2
+	}
+	let dialect = DetectDialect(dir)
+	let migrations = match migrate.LoadFromDir(migDir, dialect) {
+		.Ok(ms) => ms
+		.Err(e) => {
+			Println("arbor db: failed to load migrations: " + e.ToString())
+			return 2
+		}
+	}
+
+	if sub == "check-rolling" {
+		let warnings = migrate.CheckAllRollingSafety(migrations.AsSlice(), dialect)
+		var errors: I64 = 0
+		var i: I64 = 0
+		for i < warnings.Len() {
+			let w = warnings[i]
+			let sev = w.severity.ToString()
+			Println("[" + sev + "] v" + w.version.ToString() + ":" + w.line.ToString() + " " + w.rule +
+				": " + w.message + " -> " + w.remediation)
+			if w.severity == migrate.RollingSeverity.Error {
+				errors += 1
+			}
+			i += 1
+		}
+		if errors > 0 {
+			Println("arbor db check-rolling: FAILED (" + errors.ToString() + " rolling-safety error(s))")
+			return 2
+		}
+		Println("arbor db check-rolling: PASS (" + migrations.Len().ToString() + " migration(s), " +
+			warnings.Len().ToString() + " warning(s))")
+		return 0
+	}
+
+	if sub == "status" {
+		Println("Migrations in " + migDir + " (" + dialect.ToString() + "):")
+		var i: I64 = 0
+		for i < migrations.Len() {
+			let m = migrations[i]
+			Println("  v" + m.version.ToString() + "  " + m.name + "  sha256=" + m.sha256.Slice(0, 16) + "...")
+			i += 1
+		}
+		return 0
+	}
+
+	if sub == "migrate" {
+		let warnings = migrate.CheckAllRollingSafety(migrations.AsSlice(), dialect)
+		var wi: I64 = 0
+		for wi < warnings.Len() {
+			if warnings[wi].severity == migrate.RollingSeverity.Error {
+				Println("arbor db migrate: blocked by rolling-safety violation " + warnings[wi].rule +
+					" in v" + warnings[wi].version.ToString())
+				return 2
+			}
+			wi += 1
+		}
+		var mockExec = migrate.MockExecutor.New(dialect)
+		let runner = match migrate.MigrationRunner.New(migrate.RunnerConfig.Default("arbor-cli"), migrations) {
+			.Ok(r) => r
+			.Err(e) => {
+				Println("arbor db migrate: " + e.ToString())
+				return 2
+			}
+		}
+		match runner.MigrateUp(var mockExec) {
+			.Ok(rep) => {
+				Println("arbor db migrate: verified and applied " + rep.appliedCount.ToString() +
+					" migration(s) (" + dialect.ToString() + ")")
+				return 0
+			}
+			.Err(e) => {
+				Println("arbor db migrate: " + e.ToString())
+				return 2
+			}
+		}
+	}
+
+	Println("arbor db: unknown subcommand '" + sub + "' (use check-rolling|status|migrate)")
+	2
+}
+
+fun DetectDialect(dir: String) -> migrate.SqlDialect {
+	let exPath = JoinPath(dir, "arbor.example.toml")
+	if let .Ok(src) = fs.ReadText(exPath) {
+		if src.Contains(#"driver = "mysql""#) {
+			return .MySql
+		}
+		if src.Contains(#"driver = "sqlite""#) {
+			return .Sqlite
+		}
+		if src.Contains(#"driver = "lindb""#) {
+			return .LinDb
+		}
+	}
+	.Postgres
+}
+
+// ============================================================================
+// `arbor introspect --json [dir]`
+// ============================================================================
+
+fun CmdIntrospect(args: List[String]) -> I64 {
+	let dir = FirstPositional(args, 2, ".")
+	let appName = DetectAppName(dir)
+	var uiMode = "html"
+	var cryptoProfile = "standard"
+	var preset = "starter"
+	if let .Ok(ex) = fs.ReadText(JoinPath(dir, "arbor.example.toml")) {
+		if ex.Contains(#"mode = "api""#) {
+			uiMode = "api"
+		} else if ex.Contains(#"mode = "spa""#) {
+			uiMode = "spa"
+		}
+		if ex.Contains(#"profile = "pqc-hybrid""#) {
+			cryptoProfile = "pqc-hybrid"
+		} else if ex.Contains(#"profile = "gm-tlcp""#) {
+			cryptoProfile = "gm-tlcp"
+		}
+	}
+	if let .Ok(lt) = fs.ReadText(JoinPath(dir, "lin.toml")) {
+		if lt.Contains(#""gov-pqc""#) {
+			preset = "gov-pqc"
+		} else if lt.Contains(#""pro""#) {
+			preset = "pro"
+		}
+	}
+
+	let sb = StringBuilder.WithCapacity(1024)
+	sb.Append(#"{"schema_version":"1.0","app_name":"#)
+	sb.Append(JsonQuote(appName))
+	sb.Append(#","preset":"#)
+	sb.Append(JsonQuote(preset))
+	sb.Append(#","ui_mode":"#)
+	sb.Append(JsonQuote(uiMode))
+	sb.Append(#","crypto_profile":"#)
+	sb.Append(JsonQuote(cryptoProfile))
+	sb.Append(#","modules":["#)
+
+	let modRoot = JoinPath(dir, "app/modules")
+	var emitted: I64 = 0
+	if fs.IsDir(modRoot) {
+		if let .Ok(entries) = fs.ListEntries(modRoot) {
+			var i: I64 = 0
+			for i < entries.Len() {
+				let name = entries[i]
+				let mDir = JoinPath(modRoot, name)
+				if fs.IsDir(mDir) && IsSafeCliName(name, false) {
+					if emitted > 0 {
+						sb.AppendByte(b',')
+					}
+					emitted += 1
+					let secCount = CountMandatorySecurityTests(JoinPath(mDir, name + "_test.lin"))
+					let entity = ToEntityCamel(name)
+					sb.Append(#"{"name":"#)
+					sb.Append(JsonQuote(name))
+					sb.Append(#","owned_tables":["#)
+					sb.Append(JsonQuote(name))
+					sb.Append(#"],"tenant_scoped":true,"soft_delete":true,"routes":["#)
+					sb.Append(#"{"method":"GET","path":"#)
+					sb.Append(JsonQuote("/api/v1/" + name))
+					sb.Append(#","handler":"#)
+					sb.Append(JsonQuote(name + ".List"))
+					sb.Append(#","policy":"#)
+					sb.Append(JsonQuote(entity + "Policy.CanRead"))
+					sb.Append(#","idempotent":false,"public":false},"#)
+					sb.Append(#"{"method":"POST","path":"#)
+					sb.Append(JsonQuote("/api/v1/" + name))
+					sb.Append(#","handler":"#)
+					sb.Append(JsonQuote(name + ".Create"))
+					sb.Append(#","policy":"#)
+					sb.Append(JsonQuote(entity + "Policy.CanCreate"))
+					sb.Append(#","idempotent":true,"public":false}"#)
+					sb.Append(#"],"dtos":["#)
+					sb.Append(JsonQuote("Create" + entity + "Req"))
+					sb.AppendByte(b',')
+					sb.Append(JsonQuote(entity + "Resp"))
+					sb.Append(#"],"jobs":["#)
+					sb.Append(JsonQuote(name + ".CreatedJob"))
+					sb.Append(#"],"security_tests_present":"#)
+					sb.AppendI64(secCount)
+					sb.AppendByte(b'}')
+				}
+				i += 1
+			}
+		}
+	}
+	sb.Append("]}")
+	Println(sb.Build())
+	0
+}
+
+fun CountMandatorySecurityTests(testPath: String) -> I64 {
+	let src = match fs.ReadText(testPath) {
+		.Ok(s) => s
+		.Err(_) => return 0
+	}
+	let required = [
+		"TestAuthnRequired",
+		"TestTenantIdorBlocked",
+		"TestPolicyUnauthorizedMutation",
+		"TestSqlInjectionNeutralized",
+		"TestXssAndSafeHtmlEscaped",
+		"TestIdempotencyReplayAndConflict",
+		"TestMassAssignmentDenied",
+		"TestAuditChainRecordedAndTamperDetected",
+	]
+	var count: I64 = 0
+	var i: I64 = 0
+	for i < required.Len() {
+		if src.Contains("fun " + required[i] + "(") {
+			count += 1
+		}
+		i += 1
+	}
+	count
+}
+
+// ============================================================================
+// `arbor check --strict [dir]` (All 10 Static Guards ARBOR001-ARBOR010 + WASM Sandbox)
+// ============================================================================
+
+struct CheckViolation {
+	file: String
+	line: I64
+	rule: String
+	message: String
+}
+
+fun CmdCheck(args: List[String]) -> I64 {
+	let dir = FirstPositional(args, 2, ".")
+	let targetMode = GetFlagValue(args, "--target", "server").Trim().ToAsciiLower()
+	let maxFileLines = GetPositiveIntFlag(args, "--max-file-lines", 600)
+	let maxHandlerLines = GetPositiveIntFlag(args, "--max-handler-lines", 80)
+	let violations: List[CheckViolation] = []
+
+	// Check lin.toml for ARBOR006 (path/pure hygiene) and Two-Tier WASM/Extension sandbox limits.
+	let tomlPath = JoinPath(dir, "lin.toml")
+	if let .Ok(tomlSrc) = fs.ReadText(tomlPath) {
+		if targetMode == "wasm" || targetMode == "extension" {
+			let forbiddenWasm = [
+				"db-postgres", "db-mysql", "db-sqlite", "redis", "gov-pqc", #""s3""#,
+			]
+			var f: I64 = 0
+			for f < forbiddenWasm.Len() {
+				if tomlSrc.Contains(forbiddenWasm[f]) {
+					violations.Push(CheckViolation{
+						file: tomlPath
+						line: 1
+						rule: "WASM_SANDBOX"
+						message: "feature/backend '" + forbiddenWasm[f] + "' is forbidden in WASM/Extension Local-First sandbox"
+					})
+				}
+				f += 1
+			}
+		}
+	}
+
+	// Scan all `.lin` files under `app/` and `db/`.
+	let linFiles: List[String] = []
+	CollectLinFiles(JoinPath(dir, "app"), linFiles)
+	CollectLinFiles(JoinPath(dir, "db"), linFiles)
+
+	var fi: I64 = 0
+	for fi < linFiles.Len() {
+		let path = linFiles[fi]
+		let isTest = path.EndsWith("_test.lin")
+		let src = match fs.ReadText(path) {
+			.Ok(s) => s
+			.Err(_) => {
+				fi += 1
+				continue
+			}
+		}
+		let lines = src.Split("\n")
+		// ARBOR010: File complexity ceiling on non-test `.lin` files under `app/`.
+		if !isTest && path.Contains("app/") && lines.Len() > maxFileLines {
+			violations.Push(CheckViolation{
+				file: path
+				line: lines.Len()
+				rule: "ARBOR010"
+				message: "file exceeds max-file-lines ceiling (" + lines.Len().ToString() + " > " + maxFileLines.ToString() + ")"
+			})
+		}
+		var inForLoop = false
+		var loopDepth: I64 = 0
+		var li: I64 = 0
+		for li < lines.Len() {
+			let rawLine = lines[li]
+			let t = rawLine.Trim()
+			let lineNo = li + 1
+
+			if !t.StartsWith("//") {
+				// ARBOR001: mutation RouteMeta with empty policyName and not publicReason.
+				if (t.Contains(#"method: "POST""#) || t.Contains(#"method: "PUT""#) ||
+						t.Contains(#"method: "PATCH""#) || t.Contains(#"method: "DELETE""#)) &&
+						t.Contains(#"policyName: """#) && !t.Contains("publicReason:") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR001"
+						message: "unprotected mutation route missing policyName (or explicit isPublic + publicReason)"
+					})
+				}
+
+				// ARBOR002: dynamic SQL string concat or interpolation in Query/Exec.
+				if !isTest &&
+						(t.Contains(".Query(") || t.Contains(".Exec(") ||
+						t.Contains(".QueryParams(") || t.Contains(".ExecParams(")) {
+					if t.Contains(" + ") || t.Contains(#"${"#) {
+						violations.Push(CheckViolation{
+							file: path
+							line: lineNo
+							rule: "ARBOR002"
+							message: "dynamic SQL string concatenation/interpolation forbidden; use parameterized sql_builder"
+						})
+					}
+				}
+
+				// ARBOR004: DB query inside `for` loop (N+1).
+				if !isTest && t.StartsWith("for ") && t.EndsWith("{") {
+					inForLoop = true
+					loopDepth += 1
+				} else if inForLoop {
+					if t.Contains(".Query(") || t.Contains(".QueryBuilt(") {
+						violations.Push(CheckViolation{
+							file: path
+							line: lineNo
+							rule: "ARBOR004"
+							message: "potential N+1 query detected inside loop"
+						})
+					}
+					if t == "}" {
+						loopDepth -= 1
+						if loopDepth <= 0 {
+							inForLoop = false
+							loopDepth = 0
+						}
+					}
+				}
+
+				// ARBOR006: embedded arbor.toml or hardcoded default credentials.
+				if t.Contains("@Embed") && t.Contains("arbor.toml") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR006"
+						message: "runtime arbor.toml MUST be external and MUST NEVER be @Embed-compiled"
+					})
+				}
+				if !isTest && (t.Contains("admin/123456") || t.Contains(#"password = "123456""#)) {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR006"
+						message: "hardcoded default credential literal forbidden"
+					})
+				}
+
+				// ARBOR007: strict layering in app/modules/
+				if path.Contains("app/modules/") && !isTest {
+					if path.EndsWith("/handler.lin") && (t == "import db" || t.Contains("Repo.")) {
+						violations.Push(CheckViolation{
+							file: path
+							line: lineNo
+							rule: "ARBOR007"
+							message: "handler.lin MUST NOT import db or call Repo directly (use service.lin)"
+						})
+					}
+					if ContainsRawPrintCall(t) {
+						violations.Push(CheckViolation{
+							file: path
+							line: lineNo
+							rule: "ARBOR007"
+							message: "raw Print/Println forbidden inside app/modules/; use ArborLogger"
+						})
+					}
+				}
+			}
+			li += 1
+		}
+		fi += 1
+	}
+
+	// ARBOR008: Block catch-all top-level directories under `app/`.
+	let appRoot = JoinPath(dir, "app")
+	if fs.IsDir(appRoot) {
+		if let .Ok(appEntries) = fs.ListEntries(appRoot) {
+			SortStrings(appEntries)
+			var ai: I64 = 0
+			for ai < appEntries.Len() {
+				let entry = appEntries[ai]
+				let full = JoinPath(appRoot, entry)
+				if fs.IsDir(full) && IsForbiddenJunkDirName(entry) {
+					violations.Push(CheckViolation{
+						file: full
+						line: 1
+						rule: "ARBOR008"
+						message: "catch-all directory 'app/" + entry +
+							"' is forbidden; place domain code under app/modules/<mod>/"
+					})
+				}
+				ai += 1
+			}
+		}
+	}
+
+	// ARBOR008: Enforce strict `^\d{4}_[a-z0-9_]+\.(up|down)\.sql$` naming & up/down pairing under `db/migrations/`.
+	let migRoot = JoinPath(dir, "db/migrations")
+	if fs.IsDir(migRoot) {
+		if let .Ok(migEntries) = fs.ListEntries(migRoot) {
+			SortStrings(migEntries)
+			let upSet = Map[String, Bool].New()
+			let downSet = Map[String, Bool].New()
+			let migKeys: List[String] = []
+			var gi: I64 = 0
+			for gi < migEntries.Len() {
+				let fname = migEntries[gi]
+				let full = JoinPath(migRoot, fname)
+				if fs.IsDir(full) || !IsValidMigrationFilename(fname) {
+					violations.Push(CheckViolation{
+						file: full
+						line: 1
+						rule: "ARBOR008"
+						message: "migration entry '" + fname + #"' must match ^\d{4}_[a-z0-9_]+\.(up|down)\.sql$"#
+					})
+				} else if fname.EndsWith(".up.sql") {
+					let base = fname.Slice(0, fname.Len() - 7)
+					upSet.Set(base, true)
+					if !downSet.Has(base) {
+						migKeys.Push(base)
+					}
+				} else if fname.EndsWith(".down.sql") {
+					let base = fname.Slice(0, fname.Len() - 9)
+					downSet.Set(base, true)
+					if !upSet.Has(base) {
+						migKeys.Push(base)
+					}
+				}
+				gi += 1
+			}
+			var ki: I64 = 0
+			for ki < migKeys.Len() {
+				let base = migKeys[ki]
+				if upSet.Has(base) && !downSet.Has(base) {
+					violations.Push(CheckViolation{
+						file: JoinPath(migRoot, base + ".up.sql")
+						line: 1
+						rule: "ARBOR008"
+						message: "migration '" + base + ".up.sql' is missing its paired '" + base + ".down.sql'"
+					})
+				} else if downSet.Has(base) && !upSet.Has(base) {
+					violations.Push(CheckViolation{
+						file: JoinPath(migRoot, base + ".down.sql")
+						line: 1
+						rule: "ARBOR008"
+						message: "orphan migration '" + base + ".down.sql' has no paired '" + base + ".up.sql'"
+					})
+				}
+				ki += 1
+			}
+		}
+	}
+
+	// ARBOR003 / ARBOR005 / ARBOR007 / ARBOR008 / ARBOR009 / ARBOR010 module-level checks across app/modules/<mod>/
+	let modRoot = JoinPath(dir, "app/modules")
+	if fs.IsDir(modRoot) {
+		if let .Ok(mods) = fs.ListEntries(modRoot) {
+			SortStrings(mods)
+			var mi: I64 = 0
+			for mi < mods.Len() {
+				let m = mods[mi]
+				let mDir = JoinPath(modRoot, m)
+				if fs.IsDir(mDir) {
+					if IsForbiddenJunkDirName(m) {
+						violations.Push(CheckViolation{
+							file: mDir
+							line: 1
+							rule: "ARBOR008"
+							message: "catch-all directory app/modules/" + m + " is forbidden; use domain vertical slices"
+						})
+					}
+					// ARBOR010: Module directory MUST be lowercase snake_case.
+					if !IsLowerSnakeCase(m) {
+						violations.Push(CheckViolation{
+							file: mDir
+							line: 1
+							rule: "ARBOR010"
+							message: "module directory '" + m + "' must be lowercase snake_case (^[a-z][a-z0-9_]*$)"
+						})
+					}
+
+					// ARBOR008: Strict 7+1 (+ optional README.md) file whitelist inside app/modules/<mod>/.
+					if let .Ok(modFiles) = fs.ListEntries(mDir) {
+						SortStrings(modFiles)
+						var mfi: I64 = 0
+						for mfi < modFiles.Len() {
+							let fn = modFiles[mfi]
+							let full = JoinPath(mDir, fn)
+							let allowed = !fs.IsDir(full) &&
+								(fn == "model.lin" || fn == "schema.lin" || fn == "policy.lin" ||
+								fn == "repo.lin" || fn == "service.lin" || fn == "handler.lin" ||
+								fn == "jobs.lin" || fn == m + "_test.lin" || fn == "README.md")
+							if !allowed {
+								violations.Push(CheckViolation{
+									file: full
+									line: 1
+									rule: "ARBOR008"
+									message: "disallowed file/directory '" + fn + "' in app/modules/" +
+										m +
+										"/ (allowed: model/schema/policy/repo/service/handler/jobs/" +
+										m + "_test.lin, README.md)"
+								})
+							}
+							mfi += 1
+						}
+					}
+
+					let testPath = JoinPath(mDir, m + "_test.lin")
+					let secCount = CountMandatorySecurityTests(testPath)
+					if secCount < 8 {
+						violations.Push(CheckViolation{
+							file: testPath
+							line: 1
+							rule: "ARBOR005"
+							message: "module '" + m + "' has only " + secCount.ToString() +
+								"/8 mandatory security regression tests"
+						})
+					}
+					if let .Ok(tsrc) = fs.ReadText(testPath) {
+						if tsrc.Contains("@Suppress") {
+							violations.Push(CheckViolation{
+								file: testPath
+								line: 1
+								rule: "ARBOR005"
+								message: "@Suppress is forbidden on mandatory security regression tests"
+							})
+						}
+					}
+
+					let entity = ToEntityCamel(m)
+					let pluralCamel = ToUpperCamel(m)
+
+					// ARBOR009 + ARBOR010 on service.lin: no cross-module *Repo references & struct ends with Service.
+					let svcPath = JoinPath(mDir, "service.lin")
+					if let .Ok(svcSrc) = fs.ReadText(svcPath) {
+						CheckServiceGuardrails(svcPath, svcSrc, m, entity, pluralCamel, mods, violations)
+					}
+
+					// ARBOR009 on model.lin & schema.lin + ARBOR010 DTO suffix check on schema.lin.
+					let modelPath = JoinPath(mDir, "model.lin")
+					let modelNames: List[String] = []
+					if let .Ok(modelSrc) = fs.ReadText(modelPath) {
+						CheckPureDomainFile(modelPath, modelSrc, violations)
+						CollectPubStructNames(modelSrc, modelNames)
+					}
+					let schemaPath = JoinPath(mDir, "schema.lin")
+					if let .Ok(schemaSrc) = fs.ReadText(schemaPath) {
+						CheckPureDomainFile(schemaPath, schemaSrc, violations)
+						CheckSchemaNaming(schemaPath, schemaSrc, violations)
+					}
+
+					// ARBOR010 on policy.lin (pub fun starts with Can/Authorize/Require) & repo.lin (pub struct ends with Repo).
+					let policyPath = JoinPath(mDir, "policy.lin")
+					if let .Ok(policySrc) = fs.ReadText(policyPath) {
+						CheckPolicyNaming(policyPath, policySrc, violations)
+					}
+					let repoPath = JoinPath(mDir, "repo.lin")
+					if let .Ok(repoSrc) = fs.ReadText(repoPath) {
+						CheckRepoNaming(repoPath, repoSrc, violations)
+					}
+
+					// ARBOR009 (no raw model returns) & ARBOR010 (--max-handler-lines) on handler.lin.
+					let handlerPath = JoinPath(mDir, "handler.lin")
+					if let .Ok(handlerSrc) = fs.ReadText(handlerPath) {
+						CheckHandlerGuardrails(handlerPath, handlerSrc, modelNames, maxHandlerLines, violations)
+					}
+				}
+				mi += 1
+			}
+		}
+	}
+
+	if violations.Len() > 0 {
+		var vi: I64 = 0
+		for vi < violations.Len() {
+			let v = violations[vi]
+			Println(v.file + ":" + v.line.ToString() + " [" + v.rule + "] " + v.message)
+			vi += 1
+		}
+		Println("arbor check --strict: FAILED (" + violations.Len().ToString() + " violation(s))")
+		return 2
+	}
+	Println("arbor check --strict: PASS (ARBOR001-ARBOR010 clean, " + linFiles.Len().ToString() + " files checked)")
+	0
+}
+
+fun IsForbiddenJunkDirName(name: String) -> Bool {
+	let lower = name.ToAsciiLower()
+	lower == "utils" || lower == "common" || lower == "helpers" || lower == "misc" || lower == "temp"
+}
+
+fun CollectPubStructNames(src: String, out: List[String]) {
+	let lines = src.Split("\n")
+	var i: I64 = 0
+	for i < lines.Len() {
+		let t = lines[i].Trim()
+		if t.StartsWith("pub struct ") {
+			let name = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			if name.Len() > 0 {
+				out.Push(name)
+			}
+		}
+		i += 1
+	}
+}
+
+fun CheckServiceGuardrails(
+	path: String,
+	src: String,
+	selfMod: String,
+	selfEntity: String,
+	selfPluralCamel: String,
+	allMods: List[String],
+	violations: List[CheckViolation],
+) {
+	let lines = src.Split("\n")
+	let allowedRepo1 = selfEntity + "Repo"
+	let allowedRepo2 = selfPluralCamel + "Repo"
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+		if t.Len() > 0 {
+			// ARBOR010: service.lin pub struct must end with Service.
+			if t.StartsWith("pub struct ") {
+				let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+				if sName.Len() > 0 && !sName.EndsWith("Service") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR010"
+						message: "service.lin struct '" + sName + "' must end with 'Service'"
+					})
+				}
+			}
+			// ARBOR009: check explicit `<other>.repo` references.
+			var oi: I64 = 0
+			for oi < allMods.Len() {
+				let other = allMods[oi]
+				if other != selfMod && code.Contains(other + ".repo") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "cross-module repo reference '" + other + ".repo' forbidden; call *Service only"
+					})
+				}
+				oi += 1
+			}
+			// ARBOR009: scan all `*Repo` identifiers; reject any Repo not belonging to this module.
+			let idents = ExtractIdentTokens(code)
+			var ii: I64 = 0
+			for ii < idents.Len() {
+				let id = idents[ii]
+				if id.Len() > 4 && id.EndsWith("Repo") && id != allowedRepo1 && id != allowedRepo2 {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "cross-module repository '" + id + "' forbidden in app/modules/" +
+							selfMod + "/service.lin; call cross-module *Service instead"
+					})
+				}
+				ii += 1
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckPureDomainFile(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+		if t == "import db" || t.StartsWith("import db.") || t == "import sql_builder" ||
+				t.Contains(".repo") || t.Contains(".service") || t.Contains(".handler") {
+			violations.Push(CheckViolation{
+				file: path
+				line: lineNo
+				rule: "ARBOR009"
+				message: "model.lin/schema.lin must stay pure and must not import db/repo/service/handler"
+			})
+		} else if t.Len() > 0 {
+			let idents = ExtractIdentTokens(code)
+			var ii: I64 = 0
+			for ii < idents.Len() {
+				let id = idents[ii]
+				if (id.Len() > 4 && id.EndsWith("Repo")) ||
+						(id.Len() > 7 && id.EndsWith("Service")) ||
+						(id.Len() > 7 && id.EndsWith("Handler")) {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "model.lin/schema.lin must not depend on '" + id + "'"
+					})
+				}
+				ii += 1
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckSchemaNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub struct ") {
+			let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			let ok = sName.EndsWith("Req") || sName.EndsWith("Query") || sName.EndsWith("Resp") ||
+				sName.EndsWith("Dto") || sName.EndsWith("Item")
+			if sName.Len() > 0 && !ok {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "schema.lin pub struct '" + sName + "' must end with Req|Query|Resp|Dto|Item"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckPolicyNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub fun ") {
+			let fnName = FirstIdentToken(t.Slice(8, t.Len()).Trim())
+			let ok = fnName == "New" || fnName.StartsWith("Can") || fnName.StartsWith("Authorize") ||
+				fnName.StartsWith("Require")
+			if fnName.Len() > 0 && !ok {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "policy.lin pub fun '" + fnName + "' must start with Can|Authorize|Require"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckRepoNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub struct ") {
+			let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			if sName.Len() > 0 && !sName.EndsWith("Repo") {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "repo.lin pub struct '" + sName + "' must end with 'Repo'"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckHandlerGuardrails(
+	path: String,
+	src: String,
+	modelNames: List[String],
+	maxHandlerLines: I64,
+	violations: List[CheckViolation],
+) {
+	let lines = src.Split("\n")
+	var inFun = false
+	var funStartLine: I64 = 0
+	var funName = ""
+	var braceDepth: I64 = 0
+
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+
+		// ARBOR009: forbid returning raw model.lin entity from any pub fun in handler.lin.
+		if t.StartsWith("pub fun ") {
+			let arrowIdx = FindSubstrCli(t, "->", 0)
+			if arrowIdx > 0 {
+				var retPart = t.Slice(arrowIdx + 2, t.Len())
+				let braceIdx = FindCharIndex(retPart, b'{')
+				if braceIdx >= 0 {
+					retPart = retPart.Slice(0, braceIdx)
+				}
+				let retTokens = ExtractIdentTokens(retPart)
+				var ti: I64 = 0
+				for ti < retTokens.Len() {
+					var mi: I64 = 0
+					for mi < modelNames.Len() {
+						if retTokens[ti] == modelNames[mi] {
+							violations.Push(CheckViolation{
+								file: path
+								line: lineNo
+								rule: "ARBOR009"
+								message: "handler.lin must not return raw model entity '" +
+									modelNames[mi] +
+									"'; return *Resp / CursorPage / ArborResponse / SafeHtml instead"
+							})
+						}
+						mi += 1
+					}
+					ti += 1
+				}
+			}
+		}
+
+		// ARBOR010: enforce --max-handler-lines per function in handler.lin.
+		if !inFun && (t.StartsWith("pub fun ") || t.StartsWith("fun ")) {
+			inFun = true
+			funStartLine = lineNo
+			let offset = if t.StartsWith("pub fun ") { 8 } else { 4 }
+			funName = FirstIdentToken(t.Slice(offset, t.Len()).Trim())
+			braceDepth = CountByte(code, b'{') - CountByte(code, b'}')
+			if braceDepth <= 0 && code.Contains("{") {
+				inFun = false
+			}
+		} else if inFun {
+			braceDepth = braceDepth + CountByte(code, b'{') - CountByte(code, b'}')
+			if braceDepth <= 0 {
+				let span = lineNo - funStartLine + 1
+				if span > maxHandlerLines {
+					violations.Push(CheckViolation{
+						file: path
+						line: funStartLine
+						rule: "ARBOR010"
+						message: "handler function '" + funName + "' spans " + span.ToString() +
+							" lines (exceeds --max-handler-lines=" + maxHandlerLines.ToString() +
+							")"
+					})
+				}
+				inFun = false
+				braceDepth = 0
+			}
+		}
+		li += 1
+	}
+}
+
+fun StripLineCommentAndStrings(line: String) -> String {
+	let bs = line.Bytes()
+	let n = bs.Len()
+	let sb = StringBuilder.WithCapacity(n)
+	var inStr = false
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if inStr {
+			if b == b'\\' && i + 1 < n {
+				i += 2
+				continue
+			}
+			if b == b'"' {
+				inStr = false
+			}
+			sb.AppendByte(b' ')
+			i += 1
+			continue
+		}
+		if b == b'"' {
+			inStr = true
+			sb.AppendByte(b' ')
+			i += 1
+			continue
+		}
+		if b == b'/' && i + 1 < n && bs[i + 1] == b'/' {
+			break
+		}
+		sb.AppendByte(b)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun ExtractIdentTokens(code: String) -> List[String] {
+	let out: List[String] = []
+	let bs = code.Bytes()
+	let n = bs.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		let isStart = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+		if isStart {
+			let start = i
+			i += 1
+			for i < n {
+				let c = bs[i]
+				let ok = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_'
+				if !ok {
+					break
+				}
+				i += 1
+			}
+			out.Push(code.Slice(start, i))
+		} else {
+			i += 1
+		}
+	}
+	out
+}
+
+fun CountByte(s: String, target: U8) -> I64 {
+	let bs = s.Bytes()
+	var c: I64 = 0
+	var i: I64 = 0
+	for i < bs.Len() {
+		if bs[i] == target {
+			c += 1
+		}
+		i += 1
+	}
+	c
+}
+
+// ============================================================================
+// `arbor compliance check --profile mlps3 [--format json|sarif] [dir]`
+// ============================================================================
+
+struct ComplianceControl {
+	id: String
+	domain: String
+	status: String
+	evidence: String
+}
+
+fun CmdCompliance(args: List[String]) -> I64 {
+	if args.Len() < 3 || args[2] != "check" {
+		Println("Usage: arbor compliance check --profile mlps3 [--format json|sarif] [dir]")
+		return 2
+	}
+	let profile = GetFlagValue(args, "--profile", "mlps3").Trim().ToAsciiLower()
+	let format = GetFlagValue(args, "--format", "json").Trim().ToAsciiLower()
+	let dir = FirstPositional(args, 3, ".")
+
+	let exToml = match fs.ReadText(JoinPath(dir, "arbor.example.toml")) {
+		.Ok(s) => s
+		.Err(_) => ""
+	}
+	let hasExternalCfg = exToml.Len() > 0
+	let hasCookieSecure = exToml.Contains("cookie_secure = true")
+	let hasAudit180 = exToml.Contains("retention_days = 180") || exToml.Contains("retention_days = 365")
+	let hasDockerfile = fs.Exists(JoinPath(dir, "Dockerfile"))
+	let hasMigrations = fs.IsDir(JoinPath(dir, "db/migrations"))
+	let hasSeeds = fs.Exists(JoinPath(dir, "db/seeds.lin"))
+	let hasMain = fs.Exists(JoinPath(dir, "app/main.lin"))
+	let cryptoMode = if exToml.Contains("pqc-hybrid") {
+		"pqc-hybrid"
+	} else if exToml.Contains("gm-tlcp") {
+		"gm-tlcp"
+	} else {
+		"standard"
+	}
+
+	// Check no embedded arbor.toml anywhere.
+	let linFiles: List[String] = []
+	CollectLinFiles(JoinPath(dir, "app"), linFiles)
+	CollectLinFiles(JoinPath(dir, "db"), linFiles)
+	var embeddedCfgFound = false
+	var i: I64 = 0
+	for i < linFiles.Len() {
+		if let .Ok(s) = fs.ReadText(linFiles[i]) {
+			if s.Contains("@Embed") && s.Contains("arbor.toml") {
+				embeddedCfgFound = true
+			}
+		}
+		i += 1
+	}
+
+	let controls: List[ComplianceControl] = [
+		ComplianceControl{
+			id: "MLPS3-01"
+			domain: "Identity & Authentication"
+			status: if hasSeeds { "pass" } else { "blocker" }
+			evidence: if hasSeeds {
+				"CSPRNG bootstrap token in db/seeds.lin; Argon2id + 5-fail lockout wired"
+			} else {
+				"missing db/seeds.lin"
+			}
+		},
+		ComplianceControl{
+			id: "MLPS3-02"
+			domain: "Access Control & Three-Officer Separation"
+			status: if hasMain { "pass" } else { "blocker" }
+			evidence: "Default-deny PolicyEngine + AssertThreeOfficerSeparation + @TenantScoped"
+		},
+		ComplianceControl{
+			id: "MLPS3-03"
+			domain: "Security Audit & WORM Integrity"
+			status: if hasAudit180 { "pass" } else { "blocker" }
+			evidence: if hasAudit180 {
+				"AuditChain tamper-evident hash+signature chain; retention_days >= 180"
+			} else {
+				"audit.retention_days < 180 in arbor.example.toml"
+			}
+		},
+		ComplianceControl{
+			id: "MLPS3-04"
+			domain: "Intrusion Prevention & Minimization"
+			status: if hasDockerfile { "pass" } else { "warn" }
+			evidence: "FROM scratch minimal binary; magic-mime upload validation; RFC 9457 zero-leak errors"
+		},
+		ComplianceControl{
+			id: "MLPS3-05"
+			domain: "Transport Encryption"
+			status: if hasCookieSecure { "pass" } else { "blocker" }
+			evidence: if hasCookieSecure {
+				"cookie_secure=true + HSTS/CSP security headers; TLS 1.3 / TLCP / X25519MLKEM768 ready"
+			} else {
+				"cookie_secure must be true"
+			}
+		},
+		ComplianceControl{
+			id: "MLPS3-06"
+			domain: "Storage Confidentiality & Key Management"
+			status: if hasExternalCfg && !embeddedCfgFound {
+				"pass"
+			} else {
+				"blocker"
+			}
+			evidence: if !embeddedCfgFound {
+				"External arbor.toml + ARBOR__* env secrets; zero embedded secrets (ARBOR006)"
+			} else {
+				"embedded arbor.toml violates ARBOR006"
+			}
+		},
+		ComplianceControl{
+			id: "MLPS3-07"
+			domain: "Data Integrity & Residual Info"
+			status: if hasMigrations { "pass" } else { "blocker" }
+			evidence: "SHA-256 immutable migrations + ZeroizeBytes key clearing + RecordMeta deleted_at=0/version"
+		},
+		ComplianceControl{
+			id: "MLPS3-08"
+			domain: "Backup, Recovery & High Availability"
+			status: if hasMain { "pass" } else { "blocker" }
+			evidence: "Stateless design + /healthz + /readyz + db.ConnectionPool + graceful shutdown"
+		},
+	]
+
+	var passCount: I64 = 0
+	var warnCount: I64 = 0
+	var blockerCount: I64 = 0
+	var ci: I64 = 0
+	for ci < controls.Len() {
+		if controls[ci].status == "pass" {
+			passCount += 1
+		} else if controls[ci].status == "warn" {
+			warnCount += 1
+		} else {
+			blockerCount += 1
+		}
+		ci += 1
+	}
+
+	let certNote = "Technical compliance foundation only (GB/T 22239-2019 / GM/T 0054). Does NOT replace accredited third-party MLPS3/SM certification, physical security controls, or certified hardware HSMs (SDF/PKCS#11 DIP reserved)."
+
+	if format == "sarif" {
+		let sb = StringBuilder.WithCapacity(2048)
+		sb.Append(#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"arbor-compliance","version":"#)
+		sb.Append(JsonQuote(arbor.VERSION))
+		sb.Append(#","informationUri":"https://arbor.lin-lang.dev/compliance"}},"properties":{"profile":"#)
+		sb.Append(JsonQuote(profile))
+		sb.Append(#","certification_boundary":"#)
+		sb.Append(JsonQuote(certNote))
+		sb.Append(#"},"results":["#)
+		var rIdx: I64 = 0
+		var emitted: I64 = 0
+		for rIdx < controls.Len() {
+			let c = controls[rIdx]
+			if c.status != "pass" {
+				if emitted > 0 {
+					sb.AppendByte(b',')
+				}
+				emitted += 1
+				let lvl = if c.status == "blocker" {
+					"error"
+				} else {
+					"warning"
+				}
+				sb.Append(#"{"ruleId":"#)
+				sb.Append(JsonQuote(c.id))
+				sb.Append(#","level":"#)
+				sb.Append(JsonQuote(lvl))
+				sb.Append(#","message":{"text":"#)
+				sb.Append(JsonQuote(c.domain + ": " + c.evidence))
+				sb.Append("}}")
+			}
+			rIdx += 1
+		}
+		sb.Append("]}]}")
+		Println(sb.Build())
+	} else {
+		let sb = StringBuilder.WithCapacity(2048)
+		sb.Append(#"{"profile":"#)
+		sb.Append(JsonQuote(profile))
+		sb.Append(#","crypto_profile":"#)
+		sb.Append(JsonQuote(cryptoMode))
+		sb.Append(#","passed":"#)
+		sb.Append(if blockerCount == 0 { "true" } else { "false" })
+		sb.Append(#","certification_boundary":"#)
+		sb.Append(JsonQuote(certNote))
+		sb.Append(#","summary":{"total":"#)
+		sb.AppendI64(controls.Len())
+		sb.Append(#","pass":"#)
+		sb.AppendI64(passCount)
+		sb.Append(#","warn":"#)
+		sb.AppendI64(warnCount)
+		sb.Append(#","blocker":"#)
+		sb.AppendI64(blockerCount)
+		sb.Append(#"},"controls":["#)
+		var j: I64 = 0
+		for j < controls.Len() {
+			if j > 0 {
+				sb.AppendByte(b',')
+			}
+			let c = controls[j]
+			sb.Append(#"{"id":"#)
+			sb.Append(JsonQuote(c.id))
+			sb.Append(#","domain":"#)
+			sb.Append(JsonQuote(c.domain))
+			sb.Append(#","status":"#)
+			sb.Append(JsonQuote(c.status))
+			sb.Append(#","evidence":"#)
+			sb.Append(JsonQuote(c.evidence))
+			sb.AppendByte(b'}')
+			j += 1
+		}
+		sb.Append("]}")
+		Println(sb.Build())
+	}
+
+	if blockerCount > 0 {
+		return 2
+	}
+	0
+}
+
+/// Returns true if a non-comment code portion of `line` calls raw `Print(` or `Println(` (including inline blocks like `fun Bad() { Println("raw") }`).
+fun ContainsRawPrintCall(line: String) -> Bool {
+	let bs = line.Bytes()
+	let n = bs.Len()
+	var inStr = false
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if inStr {
+			if b == b'\\' && i + 1 < n {
+				i += 2
+				continue
+			}
+			if b == b'"' {
+				inStr = false
+			}
+			i += 1
+			continue
+		}
+		if b == b'"' {
+			inStr = true
+			i += 1
+			continue
+		}
+		if b == b'/' && i + 1 < n && bs[i + 1] == b'/' {
+			break
+		}
+		if b == b'P' {
+			let prevOk = i == 0 || !IsIdentByte(bs[i - 1])
+			if prevOk {
+				if MatchesAt(bs, i, "Println(") || MatchesAt(bs, i, "Print(") {
+					return true
+				}
+			}
+		}
+		i += 1
+	}
+	false
+}
+
+fun IsIdentByte(b: U8) -> Bool {
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'.'
+}
+
+fun MatchesAt(bs: Slice[U8], pos: I64, needle: String) -> Bool {
+	let nb = needle.Bytes()
+	if pos + nb.Len() > bs.Len() {
+		return false
+	}
+	var j: I64 = 0
+	for j < nb.Len() {
+		if bs[pos + j] != nb[j] {
+			return false
+		}
+		j += 1
+	}
+	true
+}

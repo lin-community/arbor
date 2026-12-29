@@ -1,0 +1,1109 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `arbor`
+`arbor`: AI-native, stateless-first full-stack web framework for Lin (`Spec 86`).
+- `pub import arbor.core { AiProvider }`
+- `pub import arbor.core { AppEnv }`
+- `pub import arbor.core { AppendOnlyMeta }`
+- `pub import arbor.core { ApplyMemoryLimit }`
+- `pub import arbor.core { BaseColumnsSql }`
+- `pub import arbor.core { BaseIndexesSql }`
+- `pub import arbor.core { ClientMeta }`
+- `pub import arbor.core { ClientPlatform }`
+- `pub import arbor.core { CryptoProfileKind }`
+- `pub import arbor.core { CurrentMemoryLimitBytes }`
+- `pub import arbor.core { DEFAULT_TENANT_ID }`
+- `pub import arbor.core { DbDriverKind }`
+- `pub import arbor.core { FieldError }`
+- `pub import arbor.core { KnowledgeStore }`
+- `pub import arbor.core { MEMORY_LIMIT_UNLIMITED }`
+- `pub import arbor.core { McpToolAdapter }`
+- `pub import arbor.core { MemoryLimitResult }`
+- `pub import arbor.core { NewRecordMeta }`
+- `pub import arbor.core { OptionalColumnFlags }`
+- `pub import arbor.core { OptionalColumnsSql }`
+- `pub import arbor.core { PROBLEM_JSON_CONTENT_TYPE }`
+- `pub import arbor.core { ParseMemoryLimitBytes }`
+- `pub import arbor.core { ParseUrlQueryParams }`
+- `pub import arbor.core { Principal }`
+- `pub import arbor.core { ProblemDetail }`
+- `pub import arbor.core { RecordMeta }`
+- `pub import arbor.core { RedactSqlLiterals }`
+- `pub import arbor.core { RequestContext }`
+- `pub import arbor.core { SYSTEM_ACTOR_ID }`
+- `pub import arbor.core { ArborConfig }`
+- `pub import arbor.core { ArborError }`
+- `pub import arbor.core { ArborErrorKind }`
+- `pub import arbor.core { ArborRequestContext }`
+- `pub import arbor.core { TrustedProxyResolver }`
+- `pub import arbor.core { UiMode }`
+- `pub import arbor.core { UniqueActiveIndexSql }`
+- `pub import arbor.core { VERSION }`
+- `pub import arbor.core { ZeroizeBytes }`
+- `pub import arbor.security { AssertThreeOfficerSeparation }`
+- `pub import arbor.security { AuditChain }`
+- `pub import arbor.security { AuditEvent }`
+- `pub import arbor.security { AuditSink }`
+- `pub import arbor.security { Base64UrlEncode }`
+- `pub import arbor.security { CryptoProfile }`
+- `pub import arbor.security { PasswordPolicy }`
+- `pub import arbor.security { PolicyEngine }`
+- `pub import arbor.security { SessionTokenCodec }`
+- `pub import arbor.security { StandardProfile }`
+- `pub import arbor.security { StatelessTokenCodec }`
+- `pub import arbor.data { BucketRule }`
+- `pub import arbor.data { CacheStore }`
+- `pub import arbor.data { IdempotencyStore }`
+- `pub import arbor.data { JobEnvelope }`
+- `pub import arbor.data { JobQueue }`
+- `pub import arbor.data { LocalObjectStorage }`
+- `pub import arbor.data { ObjectStorage }`
+- `pub import arbor.data { RateLimitStore }`
+- `pub import arbor.data { StateStore }`
+- `pub import arbor.data { StorageRegistry }`
+- `pub import arbor.web { AccessLogMiddleware }`
+- `pub import arbor.web { AdminPortalStatus }`
+- `pub import arbor.web { ApiDocsConfig }`
+- `pub import arbor.web { ApiSchemaSpec }`
+- `pub import arbor.web { Audit }`
+- `pub import arbor.web { ClampCursorLimit }`
+- `pub import arbor.web { ComposeArborMiddlewares }`
+- `pub import arbor.web { ComputeAssetEtag }`
+- `pub import arbor.web { Controller }`
+- `pub import arbor.web { CorsConfig }`
+- `pub import arbor.web { CorsMiddleware }`
+- `pub import arbor.web { DefaultErrorCodes }`
+- `pub import arbor.web { DefaultSecurityHeaders }`
+- `pub import arbor.web { Delete }`
+- `pub import arbor.web { DrainArborApp }`
+- `pub import arbor.web { EmbeddedBundle }`
+- `pub import arbor.web { EmbeddedMountOptions }`
+- `pub import arbor.web { EncodeCursor }`
+- `pub import arbor.web { EndpointAuthMode }`
+- `pub import arbor.web { ErrorCodeSpec }`
+- `pub import arbor.web { FileResponseSpec }`
+- `pub import arbor.web { FormatSseFrame }`
+- `pub import arbor.web { GenerateAdapter }`
+- `pub import arbor.web { GenerateCspNonce }`
+- `pub import arbor.web { GenerateTsClient }`
+- `pub import arbor.web { GenerateTsTypes }`
+- `pub import arbor.web { Get }`
+- `pub import arbor.web { GuessMimeFromPath }`
+- `pub import arbor.web { HotReloadConfig }`
+- `pub import arbor.web { HotReloadManager }`
+- `pub import arbor.web { HotReloadMode }`
+- `pub import arbor.web { HotReloadReport }`
+- `pub import arbor.web { HotReloadStatus }`
+- `pub import arbor.web { HtmlViewEngine }`
+- `pub import arbor.web { IfNoneMatchMatches }`
+- `pub import arbor.web { InstallRouteHandler }`
+- `pub import arbor.web { McpTool }`
+- `pub import arbor.web { NormalizeEmbeddedAssetPath }`
+- `pub import arbor.web { Patch }`
+- `pub import arbor.web { Policy }`
+- `pub import arbor.web { Post }`
+- `pub import arbor.web { Public }`
+- `pub import arbor.web { Put }`
+- `pub import arbor.web { RequestTimingMiddleware }`
+- `pub import arbor.web { ResolveSafeStaticPath }`
+- `pub import arbor.web { RouteGroup }`
+- `pub import arbor.web { RouteMeta }`
+- `pub import arbor.web { SafeHtml }`
+- `pub import arbor.web { SchemaFieldSpec }`
+- `pub import arbor.web { SdkAdapterKind }`
+- `pub import arbor.web { SseHeartbeatFrame }`
+- `pub import arbor.web { Summary }`
+- `pub import arbor.web { ArborApp }`
+- `pub import arbor.web { ArborMiddleware }`
+- `pub import arbor.web { ArborRequest }`
+- `pub import arbor.web { ArborResponse }`
+- `pub import arbor.web { TsDtoSpec }`
+- `pub import arbor.web { TsEndpointSpec }`
+- `pub import arbor.web { TsFieldSpec }`
+- `pub import arbor.web { ViewEngine }`
+- `pub import arbor.web { Ws }`
+- `pub import arbor.web { WsEvent }`
+- `pub import arbor.web { WsHandler }`
+- `pub import arbor.web { WsRouteMeta }`
+- `pub import arbor.web { WsRouteOptions }`
+- `pub import arbor.web { WsSession }`
+- `pub import arbor.web { ArborGen }` [HAS_FS]
+- `pub import arbor.web { ArborGenOptions }` [HAS_FS]
+- `pub import arbor.web { ShutdownHook }` [HAS_PROCESS]
+- `pub import arbor.web { SpawnShutdownSignalWatcher }` [HAS_PROCESS]
+- `pub import arbor.web { StdHttpAdapter }` [HAS_NET]
+- `pub import arbor.web { StdHttpServerOptions }` [HAS_NET]
+- `pub import arbor.web { SmartHttpArborHandler }`
+- `pub import arbor.web { SmartHttpAdapter }` [HAS_NET]
+- `pub import arbor.web { SmartHttpAdapterConfig }` [HAS_NET]
+- `pub import arbor.web { SmartHttpTlcpHookConfig }` [HAS_NET]
+- `pub import arbor.web { SmartHttpTlsHookConfig }` [HAS_NET]
+- `pub import arbor.web { AdminMetric }`
+- `pub import arbor.web { RenderAdminMetricCardSafe }`
+- `pub import arbor.web { RenderLoomAdminPortal }`
+- `pub import arbor.install { EmbeddedInstallDbAdapter }`
+- `pub import arbor.install { InstallDbAdapter }`
+- `pub import arbor.install { InstallLockStore }`
+- `pub import arbor.install { InstallWizard }`
+- `pub import arbor.install { InstallWizardConfig }`
+- `pub import arbor.install { MemoryInstallLockStore }`
+- `pub import arbor.install { DirInstallDbAdapter }` [HAS_FS]
+- `pub import arbor.install { FileInstallLockStore }` [HAS_FS]
+- `pub fun Version() -> String` — Returns the semantic version string of `arbor`.
+
+## Module `arbor.core` [Requires: `HAS_PROCESS`]
+4-layer external configuration (`defaults -> --config arbor.toml -> ARBOR__* env -> CLI flags`) and fail-fast `ValidateProd()`.
+- `pub enum AppEnv { Dev Test Staging Prod }` — Runtime deployment environment.
+- `pub fun AppEnv.Eq(self, other: AppEnv) -> Bool`
+- `pub fun AppEnv.ToString(self) -> String`
+- `pub fun AppEnv.Parse(s: String) -> Result[AppEnv,ArborError]`
+- `pub enum UiMode { Html Api Spa }` — Frontend delivery mode (`--ui html | api | spa`).
+- `pub fun UiMode.Eq(self, other: UiMode) -> Bool`
+- `pub fun UiMode.ToString(self) -> String`
+- `pub fun UiMode.Parse(s: String) -> Result[UiMode,ArborError]`
+- `pub enum CryptoProfileKind { Standard GmTlcp PqcHybrid }` — Cryptographic profile selection (`standard | gm-tlcp | pqc-hybrid`).
+- `pub fun CryptoProfileKind.Eq(self, other: CryptoProfileKind) -> Bool`
+- `pub fun CryptoProfileKind.ToString(self) -> String`
+- `pub fun CryptoProfileKind.Parse(s: String) -> Result[CryptoProfileKind,ArborError]`
+- `pub enum DbDriverKind { LinDb Postgres Mysql Sqlite }` — Database driver dialect switch (`lindb | postgres | mysql | sqlite`).
+- `pub fun DbDriverKind.Eq(self, other: DbDriverKind) -> Bool`
+- `pub fun DbDriverKind.ToString(self) -> String`
+- `pub fun DbDriverKind.Parse(s: String) -> Result[DbDriverKind,ArborError]`
+- `pub struct ArborConfig { pub appName: String pub env: AppEnv pub host: String pub port: I64 pub uiMode: UiMode pub cryptoProfile: CryptoProfileKind pub dbDriver: DbDriverKind pub dbUrl: String pub dbMaxOpen: I64 pub dbMaxIdle: I64 pub dbIdleTimeoutMs: I64 pub dbMaxLifetimeMs: I64 pub dbAcquireTimeoutMs: I64 pub jwtSecret: String pub accessTtlSec: I64 pub refreshTtlSec: I64 pub cookieSecure: Bool pub trustedProxies: List[String] pub allowedOrigins: List[String] pub maxQueriesPerRequest: I64 pub slowQueryMs: I64 pub shutdownTimeoutSec: I64 pub memoryLimitBytes: I64 pub auditRetentionDays: I64 pub storeBackend: String pub apiDocsEnabledInProd: Bool pub apiDocsRequireAdmin: Bool pub configSourcePath: String pub embeddedConfigDetected: Bool }` — Strictly typed external runtime configuration for `arbor` applications.
+- `pub fun ArborConfig.Default() -> ArborConfig` — Returns secure development defaults.
+- `pub fun ArborConfig.Load(tomlSrc: Option[String], envMap: Map[String,String], cliOverrides: Map[String,String]) -> Result[ArborConfig,ArborError]` — Loads 4-layer configuration:
+- `pub fun ArborConfig.FromLayeredConfig(cfg: config.Config) -> Result[ArborConfig,ArborError]` — Extracts strongly-typed `ArborConfig` from a built `config.Config`.
+- `pub fun ArborConfig.ValidateBase(self) -> Result[Unit,ArborError]` — Validates baseline structural invariants in all environments.
+- `pub fun ArborConfig.ValidateProd(self) -> Result[Unit,ArborError]` — Strict fail-fast validation executed before binding sockets in production (`AppEnv.Prod`).
+- `pub fun ArborConfig.RedactedSummary(self) -> String` — Returns a secret-redacted diagnostic summary safe for structured startup logs.
+- `pub fun IsStrongSecret(secret: String) -> Bool` — Checks secret length (>= 32 bytes), rejects weak defaults, and enforces >= 12 distinct byte values.
+- `pub struct Principal { pub subjectId: String pub tenantId: String pub roles: List[String] pub authMethods: List[String] pub sessionId: String }` — Authenticated subject attached to a request context.
+- `pub fun Principal.HasRole(self, role: String) -> Bool` — Returns `true` if this principal holds `role`.
+- `pub fun Principal.HasMfa(self) -> Bool` — Returns `true` if this principal completed multi-factor authentication (e.g. `"totp"` or `"passkey"`).
+- `pub enum ClientPlatform { H5 MpWeixin MpAlipay Ios Android Harmony Web Api Unknown }` — Client platform classification extracted from `X-Platform` for multi-channel / mobile / MiniProgram telemetry.
+- `pub fun ClientPlatform.Eq(self, other: ClientPlatform) -> Bool`
+- `pub fun ClientPlatform.ToString(self) -> String`
+- `pub fun ClientPlatform.Parse(raw: String) -> ClientPlatform` — Parses `X-Platform` header values (`h5|mp-weixin|mp-alipay|ios|android|harmony|web|api`).
+- `pub struct ClientMeta { pub platform: ClientPlatform pub platformRaw: String pub clientVersion: String }` — Normalized client platform and version metadata (`X-Platform`, `X-Client-Version`).
+- `pub fun ClientMeta.FromHeaders(headers: Map[String,String]) -> ClientMeta` — Extracts and sanitizes `ClientMeta` from request headers.
+- `pub struct TrustedProxyResolver { /* private fields */ }` — Resolves real client IP addresses using a trusted reverse-proxy CIDR trie (`ip-trie`).
+- `pub fun TrustedProxyResolver.FromCidrs(cidrs: List[String]) -> Result[TrustedProxyResolver,ArborError]` — Builds a resolver from a list of trusted CIDR strings (e.g. `["127.0.0.1/32", "10.0.0.0/8"]`).
+- `pub fun TrustedProxyResolver.IsTrusted(self, ipStr: String) -> Bool` — Returns `true` if `ipStr` parses as an IP matching one of the trusted proxy CIDRs.
+- `pub fun TrustedProxyResolver.ResolveClientIp(self, peerIp: String, xForwardedFor: Option[String]) -> String` — Resolves the trustworthy client IP given `peerIp` and optional `X-Forwarded-For` header.
+- `pub fun AsciiEqualFold(a: String, b: String) -> Bool` — Zero-allocation ASCII case-insensitive string equality check.
+- `pub fun LookupHeaderCI(headers: Map[String,String], name: String) -> Option[String]` — Case-insensitive HTTP header lookup helper (zero intermediate string allocations).
+- `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — 1. RequestContext DIP trait (Spec 86 §2.2).
+- `pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String` — Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
+- `pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String,String]` — Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
+- `pub struct ArborRequestContext { /* private fields */ }` — Thread-safe concrete `RequestContext` backed by RFC 9562 UUIDv7 trace IDs and monotonic deadlines.
+- `pub fun ArborRequestContext.New(peerIp: String, headers: Map[String,String], proxyResolver: TrustedProxyResolver, budget: time.Duration) -> ArborRequestContext` — Creates a new request context with a freshly generated RFC 9562 UUIDv7 trace ID and timeout budget.
+- `pub fun ArborRequestContext.SetParams(self, params: Map[String,String])` — Attaches matched route path parameters (e.g. from `:id` routes).
+- `pub fun ArborRequestContext.SetQueryParams(self, queryParams: Map[String,String])` — Attaches parsed URL query parameters.
+- `pub fun ArborRequestContext.SetActor(self, principal: Principal)` — Attaches an authenticated `Principal` and synchronizes `tenantId` from the principal.
+- `pub fun ArborRequestContext.SetTenantId(self, tenantId: String)` — Sets the active tenant ID on this context.
+- `pub fun ArborRequestContext.Cancel(self)` — Cancels this request context (idempotent).
+- `pub fun ArborRequestContext.TraceId(self) -> String`
+- `pub fun ArborRequestContext.TenantId(self) -> String`
+- `pub fun ArborRequestContext.ClientIp(self) -> String`
+- `pub fun ArborRequestContext.Actor(self) -> Option[Principal]`
+- `pub fun ArborRequestContext.RemainingBudget(self) -> time.Duration`
+- `pub fun ArborRequestContext.IsCanceled(self) -> Bool`
+- `pub fun ArborRequestContext.Header(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.ClientMeta(self) -> ClientMeta`
+- `pub fun ArborRequestContext.Param(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.Query(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.QueryOr(self, name: String, fallback: String) -> String`
+- `pub const VERSION: String` — Semantic version of the `arbor` framework aligned with `lin.toml`.
+- `pub const PROBLEM_JSON_CONTENT_TYPE: String` — Canonical RFC 9457 media type for `arbor` API errors.
+- `pub enum ArborErrorKind { BadRequest Unauthorized Forbidden NotFound MethodNotAllowed Conflict Unprocessable TooManyRequests PayloadTooLarge Internal ServiceUnavailable InvalidConfig Crypto Database Migration PolicyDenied AuditTampered }` — High-level classification of framework and domain errors.
+- `pub fun ArborErrorKind.Eq(self, other: ArborErrorKind) -> Bool`
+- `pub fun ArborErrorKind.ToString(self) -> String`
+- `pub fun ArborErrorKind.HttpStatus(self) -> I64` — Maps this error kind to its standard HTTP status code.
+- `pub fun ArborErrorKind.ProblemType(self) -> String` — Returns the RFC 9457 problem `type` URI for this error kind.
+- `pub fun ArborErrorKind.Title(self) -> String` — Returns a safe, human-readable RFC 9457 `title`.
+- `pub struct FieldError { pub field: String pub code: String pub message: String }` — Field-level validation error embedded inside RFC 9457 `ProblemDetail.errors`.
+- `pub fun FieldError.New(field: String, code: String, message: String) -> FieldError`
+- `pub struct ArborError { pub kind: ArborErrorKind pub code: String pub message: String pub detail: String pub fieldErrors: List[FieldError] pub retryAfterSec: I64 }` — Structured error propagated across all `arbor` APIs (`-> T ! ArborError`).
+- `pub fun ArborError.New(kind: ArborErrorKind, code: String, message: String) -> ArborError`
+- `pub fun ArborError.BadRequest(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Unauthorized(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Forbidden(code: String, message: String) -> ArborError`
+- `pub fun ArborError.PolicyDenied(code: String, message: String) -> ArborError`
+- `pub fun ArborError.NotFound(code: String, message: String) -> ArborError`
+- `pub fun ArborError.MethodNotAllowed(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Conflict(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Unprocessable(code: String, message: String, fields: List[FieldError]) -> ArborError`
+- `pub fun ArborError.TooManyRequests(message: String, retryAfterSec: I64) -> ArborError`
+- `pub fun ArborError.PayloadTooLarge(message: String) -> ArborError`
+- `pub fun ArborError.InvalidConfig(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Crypto(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Database(code: String, message: String) -> ArborError`
+- `pub fun ArborError.Migration(code: String, message: String) -> ArborError`
+- `pub fun ArborError.AuditTampered(message: String) -> ArborError`
+- `pub fun ArborError.ServiceUnavailable(message: String) -> ArborError`
+- `pub fun ArborError.Internal(code: String, message: String) -> ArborError`
+- `pub fun ArborError.ToProblemDetail(self, instance: String, traceId: String, prodMode: Bool) -> ProblemDetail` — Converts this `ArborError` into an RFC 9457 `ProblemDetail`.
+- `pub fun ArborError.ToString(self) -> String`
+- `pub struct ProblemDetail { pub typeUri: String pub title: String pub status: I64 pub detail: String pub instance: String pub traceId: String pub code: String pub errors: List[FieldError] }` — RFC 9457 `application/problem+json` response body.
+- `pub fun ProblemDetail.ToJson(self) -> String` — Serializes this `ProblemDetail` to deterministic RFC 9457 JSON.
+- `pub fun ContainsSensitiveLeak(text: String) -> Bool` — Returns `true` if `text` contains patterns that must never be exposed in production error bodies.
+- `pub fun SanitizeProdDetail(status: I64, rawDetail: String) -> String` — Strips sensitive internal details in production mode.
+- `pub const DEFAULT_MAX_LOG_RECORD_BYTES: I64` — Default maximum log line length in bytes (`16 KiB`) preventing log flooding / OOM.
+- `pub enum LogChannel { Access App Sql Audit }` — Physically isolated logging channels (`Spec 86 §6.1`).
+- `pub fun LogChannel.Eq(self, other: LogChannel) -> Bool`
+- `pub fun LogChannel.ToString(self) -> String`
+- `pub struct AccessLogEntry { pub traceId: String pub tenantId: String pub subjectId: String pub platform: String pub clientVer: String pub clientIp: String pub method: String pub path: String pub status: I64 pub latencyMs: I64 pub bytesOut: I64 pub errorCode: String }` — Structured HTTP access log entry (1 record per request on the `access` channel).
+- `pub struct SlowSqlLogEntry { pub traceId: String pub tenantId: String pub sqlTemplate: String pub paramCount: I64 pub durationMs: I64 pub isNPlusOne: Bool }` — Structured slow-SQL / N+1 alert entry on the `sql` channel (SQL template ONLY, ZERO bind params!).
+- `pub struct LogConfig { pub level: String pub moduleLevels: Map[String,String] pub maxRecordBytes: I64 pub jsonMode: Bool }` — Logging configuration loaded from external `arbor.toml` (supports hot-reloadable per-module levels).
+- `pub fun LogConfig.Default() -> LogConfig`
+- `pub fun IsSensitiveLogKey(key: String) -> Bool` — Returns `true` if `key` matches any built-in MLPS3 sensitive credential or secret field name (case-insensitive).
+- `pub fun RedactField(key: String, value: String) -> String` — Automatic redaction firewall: masks sensitive keys to `"[REDACTED]"` and neutralizes CRLF/control bytes.
+- `pub fun SanitizeLogValue(val: String) -> String` — Neutralizes CR (`\r`), LF (`\n`), and ASCII control bytes to prevent forged multi-line log injection.
+- `pub fun MaskPhone(phone: String) -> String` — Masks a phone number while keeping minimal prefix/suffix for operator troubleshooting (e.g. `138****1234`).
+- `pub fun MaskEmail(email: String) -> String` — Masks an email address preserving first local char and domain (e.g. `a***@example.com`).
+- `pub fun MaskIdCard(idCard: String) -> String` — Masks a national ID card keeping prefix 3 and suffix 4 digits (e.g. `110***********1234`).
+- `pub fun CapLogRecord(line: String, maxBytes: I64) -> String` — Truncates a log line cleanly on a valid UTF-8 codepoint boundary to `<= maxBytes`.
+- `pub struct MemoryLogWriter { /* private fields */ }` — In-memory `io.Writer` capturing structured NDJSON log lines for deterministic unit tests.
+- `pub fun MemoryLogWriter.New() -> MemoryLogWriter`
+- `pub fun MemoryLogWriter.Lines(self) -> List[String]`
+- `pub fun MemoryLogWriter.Write(var self, data: Slice[U8]) -> Result[I64,io.IoError]`
+- `pub struct ArborLogger { /* private fields */ }` — Production 4-channel structured logger built atop `grove.log.Logger` with automatic redaction firewall,
+- `pub fun ArborLogger.NewWithWriter(cfg: LogConfig, writer: dyn io.Writer) -> Result[ArborLogger,ArborError]` — Creates a `ArborLogger` writing to `writer` via `grove.log.Logger` (JSON NDJSON in prod, Pretty in dev).
+- `pub fun ArborLogger.NewCaptured(cfg: LogConfig) -> Result[ArborLogger,ArborError]` — Creates a `ArborLogger` capturing emitted NDJSON records internally (for offline verification and tests).
+- `pub fun ArborLogger.SetModuleLevel(self, moduleName: String, level: String) -> Result[Unit,ArborError]` — Updates a module's log level dynamically (hot-reload from external `arbor.toml`).
+- `pub fun ArborLogger.LogAccess(self, entry: AccessLogEntry) -> String` — Emits a structured single-line NDJSON record on the `access` channel.
+- `pub fun ArborLogger.EffectiveLevel(self, moduleName: String) -> log.Level` — Returns the effective minimum log level for `moduleName` (honoring hot-reloaded `moduleLevels`).
+- `pub fun ArborLogger.LogApp(self, ctx: Option[dyn RequestContext], moduleName: String, level: log.Level, msg: String, fields: Map[String,String]) -> String` — Emits a structured application log record on the `app` channel with automatic secret redaction,
+- `pub fun ArborLogger.LogSlowSql(self, entry: SlowSqlLogEntry) -> String` — Emits a slow-SQL / N+1 alert on the `sql` channel (redacted SQL template ONLY; ZERO bind params!).
+- `pub fun ArborLogger.CapturedRecords(self) -> List[String]` — Returns all captured NDJSON records when created via `NewCaptured`.
+- `pub fun RedactSqlLiterals(sql: String) -> String` — Replaces single-quoted string literals inside SQL templates with `'?'` so logs never leak secrets or PII.
+- `pub const MEMORY_LIMIT_UNLIMITED: I64` — Sentinel value disabling the GC soft memory limit (`I64.MAX`).
+- `pub struct MemoryLimitResult { pub applied: Bool pub limitBytes: I64 pub previousBytes: I64 pub source: String }` — Outcome reported by `ApplyMemoryLimit`.
+- `pub fun ParseMemoryLimitBytes(raw: String) -> Result[I64,ArborError]` — Parses a human-readable memory limit string matching `LIN_MEMLIMIT` semantics.
+- `pub fun CurrentMemoryLimitBytes() -> I64` — Queries the active GC soft memory limit in bytes without modifying it (`MEMORY_LIMIT_UNLIMITED` when unset/unsupported).
+- `pub fun ApplyMemoryLimit(configBytes: I64) -> Result[MemoryLimitResult,ArborError]` — Applies the effective soft GC memory limit (`std.runtime.SetMemoryLimit`) from:
+- `pub const DEFAULT_TENANT_ID: String` — Default single-tenant UUIDv7 allowing zero-migration expansion to multi-tenancy.
+- `pub const SYSTEM_ACTOR_ID: String` — Canonical system actor UUIDv7 used by background jobs and automated migrations (never NULL for MLPS3).
+- `pub struct RecordMeta { pub id: String pub tenantId: String pub createdAt: I64 pub updatedAt: I64 pub createdBy: String pub updatedBy: String pub deletedAt: I64 pub version: I64 }` — Standard 8 base columns embedded in every mutable business entity (`Spec 86 §5.1`).
+- `pub fun RecordMeta.New(tenantId: String, actorId: String, nowMs: I64) -> RecordMeta` — Constructs a new active `RecordMeta` with fresh `uuid.NewV7()`, `deletedAt = 0`, and `version = 1`.
+- `pub fun RecordMeta.Touch(var self, actorId: String, nowMs: I64)` — Updates `updatedAt`, `updatedBy`, and increments optimistic lock `version` by 1.
+- `pub fun RecordMeta.MarkDeleted(var self, actorId: String, nowMs: I64)` — Soft-deletes this record (`deletedAt = nowMs`), updates `updatedAt`/`updatedBy`, and bumps `version`.
+- `pub fun RecordMeta.IsDeleted(self) -> Bool` — Returns `true` if this record has been soft-deleted (`deletedAt > 0`).
+- `pub fun NewRecordMeta(tenantId: String, actorId: String, nowMs: I64) -> RecordMeta` — Top-level constructor alias matching Spec 86 §5.1.
+- `pub struct AppendOnlyMeta { pub id: String pub tenantId: String pub createdAt: I64 pub createdBy: String }` — Immutable 4 base columns for `@AppendOnly` tables (`_arbor_audit_logs`, `_arbor_outbox`, financial ledgers).
+- `pub fun AppendOnlyMeta.New(tenantId: String, actorId: String, nowMs: I64) -> AppendOnlyMeta` — Constructs a new `AppendOnlyMeta` with fresh `uuid.NewV7()`.
+- `pub fun NewAppendOnlyMeta(tenantId: String, actorId: String, nowMs: I64) -> AppendOnlyMeta` — Top-level constructor alias for `AppendOnlyMeta`.
+- `pub struct OptionalColumnFlags { pub withRemark: Bool pub withStatus: Bool pub withSort: Bool pub withExt: Bool }` — Opt-in standard column flags (`@WithRemark`, `@WithStatus`, `@WithSort`, `@WithExt`).
+- `pub fun ValidateModelIdentifier(ident: String) -> Result[Unit,ArborError]` — Validates a SQL table or column identifier strictly against `[a-z_][a-z0-9_]{0,63}` (anti-SQLi).
+- `pub fun BaseColumnsSql(dialect: migrate.SqlDialect) -> String` — Emits the 8 standard `BaseColumns` SQL column definitions for `dialect` (`Postgres`/`MySql`/`LinDb`/`Sqlite`).
+- `pub fun AppendOnlyColumnsSql(dialect: migrate.SqlDialect) -> String` — Emits the 4 immutable `@AppendOnly` base column SQL definitions for `dialect`.
+- `pub fun OptionalColumnsSql(dialect: migrate.SqlDialect, flags: OptionalColumnFlags) -> String` — Emits optional opt-in column SQL fragments (`@WithRemark`, `@WithStatus`, `@WithSort`, `@WithExt`).
+- `pub fun BaseIndexesSql(dialect: migrate.SqlDialect, tableName: String) -> Result[String,ArborError]` — Emits the default tenant+active index DDL (`idx_<table>_tenant_active (tenant_id, deleted_at, id DESC)`).
+- `pub fun UniqueActiveIndexSql(tableName: String, col: String) -> Result[String,ArborError]` — Emits a soft-delete-safe unique index template (`uk_<table>_tenant_<col> (tenant_id, <col>, deleted_at)`).
+- `pub fun HexEncode(data: Slice[U8]) -> String` — Encodes raw bytes as lowercase hexadecimal.
+- `pub fun HexDecode(hex: String) -> Option[List[U8]]` — Decodes a hexadecimal string into bytes, returning `.None` on odd length or invalid hex digit.
+- `pub fun ConstantTimeBytesEq(a: Slice[U8], b: Slice[U8]) -> Bool` — Constant-time comparison of two byte slices.
+- `pub fun ConstantTimeStrEq(a: String, b: String) -> Bool` — Constant-time comparison of two UTF-8 strings.
+- `pub fun ZeroizeBytes(buf: List[U8])` — Explicitly overwrites every byte in `buf` with zero to reduce secret residence time.
+- `pub trait McpToolAdapter { fun ToolName(self) -> String fun InputSchemaJson(self) -> String fun RequiredScope(self) -> String fun Execute(self, ctx: dyn RequestContext, args: json.Value) -> Result[json.Value,ArborError] }` — 9. MCP tool governance adapter DIP trait (Spec 86 §2.2 & §7).
+- `pub struct KbChunk { pub chunkId: String pub tenantId: String pub aclGroup: String pub text: String pub vector: List[F32] pub metadataJson: String }` — Chunk stored inside a tenant-isolated `KnowledgeStore`.
+- `pub struct KbQuery { pub queryText: String pub queryVector: List[F32] pub topK: I64 pub aclGroup: String }` — Hybrid vector + keyword search query against `KnowledgeStore`.
+- `pub struct KbHit { pub docId: String pub chunkId: String pub score: F64 pub text: String }` — Ranked search result returned by `KnowledgeStore.SearchHybrid`.
+- `pub trait KnowledgeStore { fun UpsertChunks(self, ctx: dyn RequestContext, docId: String, chunks: List[KbChunk]) -> Result[I64,ArborError] fun SearchHybrid(self, ctx: dyn RequestContext, query: KbQuery) -> Result[List[KbHit],ArborError] fun DeleteDocument(self, ctx: dyn RequestContext, docId: String) -> Result[Unit,ArborError] }` — 10a. Tenant-isolated Knowledge Base store DIP trait (Spec 86 §2.2 & §7).
+- `pub struct AiChatMessage { pub role: String pub content: String }` — Single chat message in an `AiChatReq`.
+- `pub struct AiChatReq { pub model: String pub messages: List[AiChatMessage] pub maxTokens: I64 pub temperature: F64 }` — Chat completion request passed to `AiProvider`.
+- `pub struct AiUsage { pub promptTokens: I64 pub completionTokens: I64 pub totalTokens: I64 }` — Token consumption accounting returned by `AiProvider`.
+- `pub struct AiChatResp { pub content: String pub model: String pub usage: AiUsage }` — Non-streaming chat completion response returned by `AiProvider.Complete`.
+- `pub trait AiProvider { fun ProviderName(self) -> String fun Embed(self, ctx: dyn RequestContext, texts: List[String]) -> Result[List[List[F32]],ArborError] fun Complete(self, ctx: dyn RequestContext, req: AiChatReq) -> Result[AiChatResp,ArborError] fun StreamComplete(self, ctx: dyn RequestContext, req: AiChatReq, onDelta: Func(String)->Bool) -> Result[AiUsage,ArborError] }` — 10b. Unified AI inference provider DIP trait (cloud TLS `llm` or offline `llama`/`onnxruntime`).
+
+## Module `arbor.data`
+Database bridge (`DbMigrationExecutor`, `RunEmbeddedMigrations`, N+1 `QueryBudgetGuard`, redacted slow-SQL logger, 4-dialect switch).
+- `pub fun DriverToDbDialect(driver: tcore.DbDriverKind) -> db.DbDialect` — Maps `DbDriverKind` to `db.DbDialect` (`LinDb` speaks PostgreSQL v3 wire / `$1` placeholders).
+- `pub fun DriverToMigrateDialect(driver: tcore.DbDriverKind) -> migrate.SqlDialect` — Maps `DbDriverKind` to `migrate.SqlDialect` for rolling migration execution and advisory locking.
+- `pub fun PoolConfigFromArbor(cfg: tcore.ArborConfig) -> db.PoolConfig` — Converts `ArborConfig` database pool settings into a validated `db.PoolConfig`.
+- `pub struct DbMigrationExecutor { /* private fields */ }` — Thread-safe `migrate.MigrationExecutor` adapter backed by `db.Database` / `db.ConnectionPool`.
+- `pub fun DbMigrationExecutor.New(database: db.Database, dialect: migrate.SqlDialect, tableName: String) -> DbMigrationExecutor` — Wraps a `db.Database` (pooled or driver-backed) as a `migrate.MigrationExecutor`.
+- `pub fun DbMigrationExecutor.Dialect(self) -> migrate.SqlDialect`
+- `pub fun DbMigrationExecutor.Exec(var self, sql: String) -> Result[Unit,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.QueryApplied(self) -> Result[List[migrate.AppliedMigration],migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.AcquireLock(var self, cfg: migrate.LockConfig, nowMs: I64) -> Result[Bool,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.ReleaseLock(var self, cfg: migrate.LockConfig) -> Result[Unit,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.Begin(var self) -> Result[Unit,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.Commit(var self) -> Result[Unit,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.Rollback(var self) -> Result[Unit,migrate.MigrateError]`
+- `pub fun DbMigrationExecutor.NowMillis(self) -> I64`
+- `pub fun RunEmbeddedMigrations[E](var exec: E, fs: embed.Fs, cfg: migrate.RunnerConfig, failOnRollingError: Bool) -> Result[migrate.MigrateReport,tcore.ArborError]` — Runs rolling-safety lint (`CheckAllRollingSafety`) and executes `@Embed` SQL migrations via L3 `migrate`.
+- `pub struct SlowQueryLog { pub traceId: String pub sqlTemplate: String pub paramCount: I64 pub durationMs: I64 }` — Redacted slow-SQL record (contains parameterized SQL template, duration, and traceId; ZERO parameter values!).
+- `pub struct QueryBudgetGuard { /* private fields */ }` — Request-scoped N+1 detector and redacted slow-SQL logger.
+- `pub fun QueryBudgetGuard.New(traceId: String, maxQueries: I64, slowQueryMs: I64, strictFail: Bool) -> QueryBudgetGuard` — Creates a per-request query guard (`maxQueries` default 30, `slowQueryMs` default 200).
+- `pub fun QueryBudgetGuard.RecordQuery(self, sqlTemplate: String, paramCount: I64, durationMs: I64) -> Result[Unit,tcore.ArborError]` — Records a parameterized SQL execution (never logs parameter literals) and enforces the N+1 budget.
+- `pub fun QueryBudgetGuard.Count(self) -> I64` — Returns the number of queries recorded in this request.
+- `pub fun QueryBudgetGuard.SlowLogs(self) -> List[SlowQueryLog]` — Returns a snapshot copy of redacted slow-SQL log entries.
+- `pub fun RedactSqlLiterals(sql: String) -> String` — Replaces single-quoted string literals inside SQL templates with `'?'` so logs never leak secrets or PII.
+- `pub struct JobEnvelope { pub topic: String pub tenantId: String pub payloadJson: String pub idempotencyKey: String pub maxAttempts: I64 pub delayMs: I64 }` — Job payload submitted to `JobQueue` or written atomically inside `db.Tx` via `EnqueueInTx`.
+- `pub struct OutboxRecord { pub id: String pub topic: String pub tenantId: String pub payloadJson: String pub attempts: I64 pub maxAttempts: I64 pub availableAtMs: I64 pub leasedUntilMs: I64 pub acked: Bool pub lastError: String }` — Persisted outbox job state.
+- `pub struct DeadLetterRecord { pub id: String pub topic: String pub tenantId: String pub payloadJson: String pub attempts: I64 pub reason: String pub failedAtMs: I64 }` — Dead-letter queue entry moved to `_arbor_outbox_dlq` after exhausting `maxAttempts`.
+- `pub trait JobQueue { fun EnqueueInTx(self, tx: db.Tx, job: JobEnvelope) -> Result[String,tcore.ArborError] fun Enqueue(self, job: JobEnvelope) -> Result[String,tcore.ArborError] fun Ack(self, jobId: String) -> Result[Unit,tcore.ArborError] fun Nack(self, jobId: String, reason: String, retryAfter: time.Duration) -> Result[Unit,tcore.ArborError] }` — 8. JobQueue DIP trait (Spec 86 §2.2).
+- `pub fun OutboxTableDdl() -> String` — Canonical SQL DDL for `_arbor_outbox` and `_arbor_outbox_dlq` tables.
+- `pub fun OutboxDlqTableDdl() -> String` — Canonical SQL DDL for `_arbor_outbox_dlq`.
+- `pub struct TransactionalOutbox { /* private fields */ }` — Thread-safe Transactional Outbox implementing `JobQueue` with SQL tx recording, lease polling,
+- `pub fun ComputeOutboxBackoffMs(attempts: I64, baseMs: I64, maxMs: I64) -> I64` — Computes bounded exponential backoff in milliseconds (`baseMs * 2^(attempts-1)`, capped at `maxMs`).
+- `pub fun TransactionalOutbox.New(baseBackoffMs: I64, maxBackoffMs: I64) -> TransactionalOutbox` — Creates a `TransactionalOutbox` with configurable exponential retry backoff bounds.
+- `pub fun TransactionalOutbox.PollLeaseAt(self, batchSize: I64, leaseMs: I64, nowMs: I64) -> List[OutboxRecord]` — Polls up to `batchSize` ready jobs whose `availableAtMs <= nowMs` and lease has expired,
+- `pub fun TransactionalOutbox.BeginDrain(self) -> I64` — Marks the outbox draining so no new leases are handed out; returns count of still in-flight leases.
+- `pub fun TransactionalOutbox.PendingCount(self) -> I64` — Returns pending (un-acked) job count.
+- `pub fun TransactionalOutbox.DeadLetters(self) -> List[DeadLetterRecord]` — Returns a snapshot of dead-lettered jobs in `_arbor_outbox_dlq`.
+- `pub fun TransactionalOutbox.NackAt(self, jobId: String, reason: String, retryAfterMs: I64, nowMs: I64) -> Result[Unit,tcore.ArborError]` — Fails a leased job at explicit `nowMs`, scheduling exponential backoff or moving to `_arbor_outbox_dlq`.
+- `pub fun TransactionalOutbox.BeginTxStage(self) -> OutboxTxStage` — Creates a transaction-local outbox staging buffer whose jobs become visible ONLY on `CommitStaged()`.
+- `pub fun TransactionalOutbox.RunInTx(self, database: db.Database, fn: Func(db.Tx,OutboxTxStage)->Result[Unit,tcore.ArborError]) -> Result[Unit,tcore.ArborError]` — Runs `fn` inside `database.WithTx` with an `OutboxTxStage`; publishes staged outbox jobs
+- `pub struct OutboxTxStage { /* private fields */ }` — Transaction-local outbox staging handle ensuring rolled-back SQL transactions never publish phantom jobs.
+- `pub fun OutboxTxStage.StageInTx(self, tx: db.Tx, job: JobEnvelope) -> Result[String,tcore.ArborError]` — Executes the parameterized `INSERT INTO _arbor_outbox` inside `tx` and stages the mirror record until commit.
+- `pub fun OutboxTxStage.CommitStaged(self)` — Publishes all staged outbox jobs into the active queue after the SQL transaction commits (idempotent).
+- `pub fun OutboxTxStage.DiscardStaged(self)` — Discards all staged outbox jobs after SQL rollback or error (idempotent).
+- `pub fun TransactionalOutbox.EnqueueInTx(self, tx: db.Tx, job: JobEnvelope) -> Result[String,tcore.ArborError]`
+- `pub fun TransactionalOutbox.Enqueue(self, job: JobEnvelope) -> Result[String,tcore.ArborError]`
+- `pub fun TransactionalOutbox.Ack(self, jobId: String) -> Result[Unit,tcore.ArborError]`
+- `pub fun TransactionalOutbox.Nack(self, jobId: String, reason: String, retryAfter: time.Duration) -> Result[Unit,tcore.ArborError]`
+- `pub struct RateDecision { pub allowed: Bool pub retryAfterSec: I64 }` — Decision returned by `RateLimitStore.Allow`.
+- `pub trait StateStore { fun Get(self, key: String) -> Result[Option[List[U8]],tcore.ArborError] fun Set(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError] fun SetIfAbsent(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Bool,tcore.ArborError] fun Delete(self, key: String) -> Result[Unit,tcore.ArborError] }` — 2a. StateStore DIP trait (Spec 86 §2.2).
+- `pub trait CacheStore { fun GetBytes(self, ns: String, key: String) -> Result[Option[List[U8]],tcore.ArborError] fun PutBytes(self, ns: String, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError] fun Invalidate(self, ns: String, key: String) -> Result[Unit,tcore.ArborError] }` — 2b. CacheStore DIP trait (Spec 86 §2.2).
+- `pub trait RateLimitStore { fun Allow(self, bucket: String, limit: I64, window: time.Duration) -> Result[RateDecision,tcore.ArborError] }` — 2c. RateLimitStore DIP trait (Spec 86 §2.2).
+- `pub struct InMemoryStateStore { /* private fields */ }` — Thread-safe, bounded in-process `StateStore` default for single-node `starter` deployments.
+- `pub fun InMemoryStateStore.New(maxEntries: I64) -> Result[InMemoryStateStore,tcore.ArborError]`
+- `pub fun InMemoryStateStore.Get(self, key: String) -> Result[Option[List[U8]],tcore.ArborError]`
+- `pub fun InMemoryStateStore.Set(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError]`
+- `pub fun InMemoryStateStore.SetIfAbsent(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Bool,tcore.ArborError]`
+- `pub fun InMemoryStateStore.Delete(self, key: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct TinyLfuCacheStore { /* private fields */ }` — Thread-safe W-TinyLFU `CacheStore` backed by `lin-community/cache`.
+- `pub fun TinyLfuCacheStore.New(capacity: I64) -> Result[TinyLfuCacheStore,tcore.ArborError]` — Creates a bounded W-TinyLFU cache store with hard entry capacity `capacity`.
+- `pub fun TinyLfuCacheStore.GetBytes(self, ns: String, key: String) -> Result[Option[List[U8]],tcore.ArborError]`
+- `pub fun TinyLfuCacheStore.PutBytes(self, ns: String, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError]`
+- `pub fun TinyLfuCacheStore.Invalidate(self, ns: String, key: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct BoundedRateLimitStore { /* private fields */ }` — Thread-safe bounded `RateLimitStore` backed by `resilience.KeyedLimiter` (OOM-safe `maxKeys`).
+- `pub fun BoundedRateLimitStore.New(maxKeysPerPolicy: I64) -> Result[BoundedRateLimitStore,tcore.ArborError]`
+- `pub fun BoundedRateLimitStore.Allow(self, bucket: String, limit: I64, window: time.Duration) -> Result[RateDecision,tcore.ArborError]`
+- `pub enum IdempotencyOutcome { Proceed Replay(I64, String) }` — Outcome of beginning an idempotent write request.
+- `pub struct IdempotencyStore { /* private fields */ }` — Thread-safe `Idempotency-Key` store enforcing Spec 86 §2.1:
+- `pub fun ValidateIdempotencyKey(key: String) -> Result[Unit,tcore.ArborError]` — Validates an `Idempotency-Key` header (`16..128` safe ASCII bytes).
+- `pub fun IdempotencyStore.New(ttlMs: I64, maxEntries: I64) -> Result[IdempotencyStore,tcore.ArborError]` — Creates an `IdempotencyStore` (default TTL 24 hours = `86_400_000 ms`).
+- `pub fun IdempotencyStore.Fingerprint(scope: String, method: String, path: String, body: Slice[U8]) -> String` — Computes the canonical SHA-256 request fingerprint `(scope, method, path, body)`.
+- `pub fun IdempotencyStore.BeginAt(self, scope: String, key: String, fingerprintHex: String, nowMs: I64) -> Result[IdempotencyOutcome,tcore.ArborError]` — Begins an idempotent request for `(scope, key, fingerprintHex)` at `nowMs`.
+- `pub fun IdempotencyStore.CompleteAt(self, scope: String, key: String, statusCode: I64, responseBody: String, nowMs: I64)` — Commits the completed response for `(scope, key)` so subsequent retries replay it for `ttlMs`.
+- `pub fun IdempotencyStore.Abort(self, scope: String, key: String)` — Releases an in-flight lock if the handler failed before producing a committable response.
+- `pub const UPLOAD_SNIFF_BYTES: I64` — Maximum file head bytes inspected for magic-byte sniffing and polyglot rejection (`512 B`).
+- `pub const DEFAULT_MAX_DIRECT_UPLOAD_BYTES: I64` — Default direct upload threshold (`8 MiB`); larger uploads use presigned URLs.
+- `pub enum IdStrategy { UuidV7 }` — Storage key ID generation strategy (unified strictly on RFC 9562 UUIDv7).
+- `pub enum ObjectVisibility { Public Tenant Private }` — Three-tier object visibility controlling direct access vs signed-URL enforcement.
+- `pub fun ObjectVisibility.Eq(self, other: ObjectVisibility) -> Bool`
+- `pub fun ObjectVisibility.ToString(self) -> String`
+- `pub struct BucketRule { pub bucket: String pub visibility: ObjectVisibility pub maxBytes: I64 pub allowedMimes: List[String] pub encrypt: Bool pub policy: magic_mime.UploadPolicy }` — Per-bucket governance policy (`visibility`, `maxBytes`, `allowedMimes`, `encrypt`, `magic-mime` policy).
+- `pub struct ObjectMeta { pub bucket: String pub key: String pub tenantId: String pub bizDomain: String pub contentType: String pub sizeBytes: I64 pub sha256Hex: String pub visibility: ObjectVisibility pub originalFilename: String pub createdAtMs: I64 }` — Stored object metadata with SHA-256 content integrity digest.
+- `pub struct ObjectData { pub meta: ObjectMeta pub bytes: List[U8] }` — Object payload + metadata returned by `ObjectStorage.GetObject`.
+- `pub struct ValidatedUpload { pub storageKey: String pub originalFilename: String pub detectedType: magic_mime.FileType pub canonicalMime: String pub sizeBytes: I64 pub sha256Hex: String }` — Validated file upload metadata returned by `ValidateStreamingUpload`.
+- `pub struct MultipartUploadPart { pub fieldName: String pub filename: String pub declaredMime: String pub data: List[U8] }` — Multipart upload part representation compatible with `grove.web.FormFile`, `uni.uploadFile`, and `Taro.uploadFile`.
+- `pub trait ObjectStorage { fun BackendName(self) -> String fun PutObject(self, meta: ObjectMeta, data: Slice[U8]) -> Result[ObjectMeta,tcore.ArborError] fun GetObject(self, bucket: String, key: String, callerTenantId: String) -> Result[ObjectData,tcore.ArborError] fun DeleteObject(self, bucket: String, key: String, callerTenantId: String) -> Result[Unit,tcore.ArborError] fun HeadObject(self, bucket: String, key: String, callerTenantId: String) -> Result[ObjectMeta,tcore.ArborError] fun PresignGet(self, bucket: String, key: String, originalFilename: String, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError] fun PresignPut(self, bucket: String, key: String, contentType: String, maxBytes: I64, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError] }` — 11. ObjectStorage DIP trait (Spec 86 §2.2 & §6).
+- `pub struct S3StorageConfig { pub endpoint: String pub region: String pub bucket: String pub accessKeyId: String pub secretAccessKey: String pub forcePathStyle: Bool pub useTls: Bool }` — S3-compatible SigV4 backend configuration supporting custom `endpoint` and `forcePathStyle`
+- `pub fun S3StorageConfig.Validate(self) -> Result[Unit,tcore.ArborError]` — Validates S3/RustFS/MinIO storage configuration.
+- `pub fun S3StorageConfig.BuildObjectUrl(self, key: String) -> Result[String,tcore.ArborError]` — Builds the target object URL respecting `forcePathStyle` (RustFS/MinIO path-style vs virtual-host style).
+- `pub fun IsSafeStorageSegment(seg: String) -> Bool` — Validates a storage path segment (`[a-zA-Z0-9_-]{1,64}` — strictly blocks `..`, `/`, `\`, NUL).
+- `pub fun BuildStorageKey(bucket: String, tenantId: String, bizDomain: String, year: I64, month: I64, day: I64, detected: magic_mime.FileType) -> Result[String,tcore.ArborError]` — Builds a forced UUIDv7 enterprise object key:
+- `pub fun FormatAttachmentDisposition(originalFilename: String) -> String` — Builds RFC 5987 `Content-Disposition: attachment` header safely neutralizing quotes/CR/LF.
+- `pub fun LocalDownloadHeaders(contentType: String, originalFilename: String, sha256Hex: String) -> Map[String,String]` — Builds hardened response headers for local signed object downloads (`nosniff` + RFC 5987 attachment).
+- `pub fun SignLocalDownloadUrl(profile: dyn tsec.CryptoProfile, keyId: String, baseUrl: String, bucket: String, key: String, expiresAtSec: I64) -> Result[String,tcore.ArborError]` — Signs a short-lived local download URL using `CryptoProfile` (constant-time signature + expiry).
+- `pub fun VerifyLocalDownloadUrl(profile: dyn tsec.CryptoProfile, keyId: String, bucket: String, key: String, expiresAtSec: I64, sigHex: String, nowSec: I64) -> Result[Unit,tcore.ArborError]` — Verifies a local signed download URL against expiry and `CryptoProfile` signature.
+- `pub struct LocalObjectStorage { /* private fields */ }` — Thread-safe default `local` `ObjectStorage` implementation with multi-bucket isolation,
+- `pub fun LocalObjectStorage.New(baseUrl: String, profile: dyn tsec.CryptoProfile, keyId: String, auditSink: Option[dyn tsec.AuditSink]) -> LocalObjectStorage` — Creates a `LocalObjectStorage` signing download/upload URLs via `profile`.
+- `pub fun LocalObjectStorage.BackendName(self) -> String`
+- `pub fun LocalObjectStorage.PutObject(self, meta: ObjectMeta, data: Slice[U8]) -> Result[ObjectMeta,tcore.ArborError]`
+- `pub fun LocalObjectStorage.GetObject(self, bucket: String, key: String, callerTenantId: String) -> Result[ObjectData,tcore.ArborError]`
+- `pub fun LocalObjectStorage.DeleteObject(self, bucket: String, key: String, callerTenantId: String) -> Result[Unit,tcore.ArborError]`
+- `pub fun LocalObjectStorage.HeadObject(self, bucket: String, key: String, callerTenantId: String) -> Result[ObjectMeta,tcore.ArborError]`
+- `pub fun LocalObjectStorage.PresignGet(self, bucket: String, key: String, _originalFilename: String, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError]`
+- `pub fun LocalObjectStorage.PresignPut(self, bucket: String, key: String, contentType: String, maxBytes: I64, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError]`
+- `pub struct StorageRegistry { /* private fields */ }` — Multi-backend `ObjectStorage` + per-bucket `BucketRule` governance registry (`local` / `s3` / `custom`).
+- `pub fun StorageRegistry.New(defaultName: String, defaultBackend: dyn ObjectStorage) -> StorageRegistry`
+- `pub fun StorageRegistry.RegisterBackend(self, name: String, backend: dyn ObjectStorage)` — Registers a pluggable storage backend (`"local"`, `"s3"`, or `"custom"`).
+- `pub fun StorageRegistry.RegisterBucket(self, rule: BucketRule) -> Result[Unit,tcore.ArborError]` — Registers a per-bucket governance rule (`visibility`, `maxBytes`, `allowedMimes`, `magic-mime` policy).
+- `pub fun StorageRegistry.Backend(self, name: String) -> Result[dyn ObjectStorage,tcore.ArborError]` — Returns the active storage backend by name (or default backend if `name == ""`).
+- `pub fun StorageRegistry.UploadToBucket(self, backendName: String, bucket: String, tenantId: String, bizDomain: String, filename: String, declaredMime: String, payload: Slice[U8], year: I64, month: I64, day: I64) -> Result[ObjectMeta,tcore.ArborError]` — Validates an upload against the bucket's `BucketRule` + `magic-mime`, generates a UUIDv7 key,
+- `pub fun ValidateStreamingUpload(tenantId: String, filename: String, declaredMime: String, payload: Slice[U8], policy: magic_mime.UploadPolicy, maxBytes: I64) -> Result[ValidatedUpload,tcore.ArborError]` — Validates a streaming/buffered file upload using L1 `@NoGC` `magic-mime` on the first `<= 512 B`:
+- `pub fun ValidateMultipartUpload(tenantId: String, part: MultipartUploadPart, policy: magic_mime.UploadPolicy, maxBytes: I64) -> Result[ValidatedUpload,tcore.ArborError]` — Validates a `multipart/form-data` part submitted by browsers, `uni.uploadFile`, or `Taro.uploadFile`.
+
+## Module `arbor.features` [Requires: `HAS_NET`]
+Opt-in AI inference adapter (`--features ai`) implementing `AiProvider` DIP over `dep_llm` and `dep_tiktoken`.
+- `pub struct ArborAiProvider { /* private fields */ }` — Production `AiProvider` wrapping `dep_llm.Client` with per-tenant token budget enforcement
+- `pub fun ArborAiProvider.New(name: String, cfg: llm.ClientConfig, embedModel: String, maxTokensPerTenant: I64, scrubPii: Bool) -> ArborAiProvider` — Creates an `AiProvider` targeting `cfg` (OpenAI / DeepSeek / Ollama / custom OpenAI-compatible endpoint).
+- `pub fun ArborAiProvider.NewWithMock(name: String, maxTokensPerTenant: I64, scrubPii: Bool, mockFn: Func(tcore.AiChatReq)->Result[tcore.AiChatResp,tcore.ArborError]) -> ArborAiProvider` — Creates a deterministic local test provider (zero network egress) exercising budget & PII guards.
+- `pub fun ArborAiProvider.TokensUsed(self, tenantId: String) -> I64` — Returns cumulative tokens consumed by `tenantId`.
+- `pub fun ArborAiProvider.EstimateTokens(text: String) -> I64` — Counts tokens in `text` via `dep_tiktoken.PresetMini()`.
+- `pub fun ArborAiProvider.ScrubPiiText(text: String) -> String` — Scrubs common PII patterns (emails, 11-digit mainland mobile numbers, 18-char national IDs incl. trailing `X`/`x`)
+- `pub fun ArborAiProvider.ProviderName(self) -> String`
+- `pub fun ArborAiProvider.Embed(self, ctx: dyn tcore.RequestContext, texts: List[String]) -> Result[List[List[F32]],tcore.ArborError]`
+- `pub fun ArborAiProvider.Complete(self, ctx: dyn tcore.RequestContext, req: tcore.AiChatReq) -> Result[tcore.AiChatResp,tcore.ArborError]`
+- `pub fun ArborAiProvider.StreamComplete(self, ctx: dyn tcore.RequestContext, req: tcore.AiChatReq, onDelta: Func(String)->Bool) -> Result[tcore.AiUsage,tcore.ArborError]`
+- `pub struct PolicyAuthBridge { /* private fields */ }` — Bridges `authz`'s hot-reloadable `Enforcer` onto `arbor`'s `RequestContext` & `ArborMiddleware`.
+- `pub fun PolicyAuthBridge.FromConfAndCsv(modelConf: String, policiesCsv: String, enforceThreeOfficer: Bool) -> Result[PolicyAuthBridge,tcore.ArborError]` — Builds a `PolicyAuthBridge` from explicit Casbin-style `.conf` and `.csv` policies.
+- `pub fun PolicyAuthBridge.FromDefaultModelCsv(policiesCsv: String, enforceThreeOfficer: Bool) -> Result[PolicyAuthBridge,tcore.ArborError]` — Builds a `PolicyAuthBridge` using the default multi-tenant RBAC/ABAC/ReBAC model + CSV policies.
+- `pub fun PolicyAuthBridge.FromEnforcer(enforcer: authz.Enforcer, enforceThreeOfficer: Bool) -> PolicyAuthBridge` — Wraps an already-constructed `authz.Enforcer`.
+- `pub fun PolicyAuthBridge.ReloadCsv(self, policiesCsv: String) -> Result[I64,tcore.ArborError]` — Atomically reloads CSV policies on the underlying `authz.Enforcer`.
+- `pub fun PolicyAuthBridge.SnapshotVersion(self) -> I64` — Returns the active immutable policy snapshot version.
+- `pub fun PolicyAuthBridge.EnforceContext(self, ctx: dyn tcore.RequestContext, object: String, action: String, requiredRelation: String) -> Result[authz.AuthDecision,tcore.ArborError]` — Enforces RBAC/ABAC/ReBAC policy for the authenticated principal in `ctx`, returning the full
+- `pub fun PolicyAuthBridge.CheckRelation(self, ctx: dyn tcore.RequestContext, relation: String, object: String) -> Result[Bool,tcore.ArborError]` — Queries the ReBAC relation graph for the authenticated principal in `ctx`.
+- `pub fun PolicyAuthBridge.Middleware(self, object: String, action: String) -> tweb.ArborMiddleware` — `ArborMiddleware` enforcing `(object, action)` authorization before executing the downstream handler.
+- `pub fun PolicyAuthBridge.MiddlewareWithRelation(self, object: String, action: String, requiredRelation: String) -> tweb.ArborMiddleware` — `ArborMiddleware` enforcing `(object, action, requiredRelation)` before executing the downstream handler.
+- `pub struct CaptchaGuard { /* private fields */ }` — Thread-safe anti-bot challenge issuer & verifier backed by `captcha` HMAC-SHA256 tokens and `ReplayCache`.
+- `pub fun CaptchaGuard.New(secret: Slice[U8], maxReplayEntries: I64, ttlSec: I64) -> Result[CaptchaGuard,tcore.ArborError]` — Creates a `CaptchaGuard` with an HMAC signing secret (`>= 16` bytes), bounded replay cache, and TTL.
+- `pub fun CaptchaGuard.Close(self)` — Explicitly zeroizes the stored HMAC secret bytes.
+- `pub fun CaptchaGuard.IssueTextTokenAt(self, answer: String, nowSec: I64) -> Result[captcha.CreatedToken,tcore.ArborError]` — Issues a stateless HMAC-SHA256 signed text captcha token at `nowSec`.
+- `pub fun CaptchaGuard.IssueMathTokenAt(self, answer: I64, nowSec: I64) -> Result[captcha.CreatedToken,tcore.ArborError]` — Issues a stateless HMAC-SHA256 signed arithmetic math captcha token at `nowSec`.
+- `pub fun CaptchaGuard.IssueSliderTokenAt(self, targetX: I64, tolerancePx: I64, nowSec: I64) -> Result[captcha.CreatedToken,tcore.ArborError]` — Issues a stateless HMAC-SHA256 signed slider puzzle token at `nowSec`.
+- `pub fun CaptchaGuard.VerifyTextAt(self, token: String, userAnswer: String, nowSec: I64) -> Result[Unit,tcore.ArborError]` — Verifies a signed text captcha answer with constant-time MAC & one-time replay rejection.
+- `pub fun CaptchaGuard.VerifyMathAt(self, token: String, userAnswer: String, nowSec: I64) -> Result[Unit,tcore.ArborError]` — Verifies a signed math captcha answer with constant-time MAC & one-time replay rejection.
+- `pub fun CaptchaGuard.VerifySliderAt(self, token: String, userX: I64, nowSec: I64) -> Result[Unit,tcore.ArborError]` — Verifies a signed slider puzzle X offset within tolerance with one-time replay rejection.
+- `pub fun CaptchaGuard.TextChallengeMiddleware(self, tokenHeader: String, answerHeader: String, nowSecFn: Func()->I64) -> tweb.ArborMiddleware` — Anti-bot `ArborMiddleware` verifying `X-Captcha-Token` and `X-Captcha-Answer` headers
+- `pub struct ClickHouseAuditSink { /* private fields */ }` — ClickHouse-backed `AuditSink` writing hash-chained audit events in parameterized `JSONEachRow` batches.
+- `pub fun ClickHouseAuditSink.New(cfg: clickhouse.ClickHouseConfig, table: String, batchSize: I64) -> Result[ClickHouseAuditSink,tcore.ArborError]` — Connects a `ClickHouseAuditSink` to `cfg` writing to validated `table`.
+- `pub fun ClickHouseAuditSink.NewDryRun(table: String, batchSize: I64) -> Result[ClickHouseAuditSink,tcore.ArborError]` — Creates an offline buffer-only `ClickHouseAuditSink` (for unit testing `JSONEachRow` encoding & batching).
+- `pub fun ClickHouseAuditSink.PendingRows(self) -> I64` — Returns the number of queued `JSONEachRow` rows awaiting flush.
+- `pub fun ClickHouseAuditSink.EncodePendingPayload(self, useGzip: Bool) -> Result[List[U8],tcore.ArborError]` — Encodes pending rows into a ClickHouse `JSONEachRow` payload (`useGzip = false` for deterministic inspection).
+- `pub fun ClickHouseAuditSink.Close(self)` — Releases underlying HTTP client resources.
+- `pub fun ClickHouseAuditSink.Append(self, ev: tsec.AuditEvent) -> Result[tsec.AuditReceipt,tcore.ArborError]`
+- `pub fun ClickHouseAuditSink.VerifyRange(self, fromSeq: I64, toSeq: I64) -> Result[tsec.AuditVerifyReport,tcore.ArborError]` — Validates local monotonic sequence range metadata only (does not re-fetch or recompute remote ClickHouse row hashes).
+- `pub fun ClickHouseAuditSink.Flush(self) -> Result[Unit,tcore.ArborError]`
+- `pub struct GmTlcpProfile { /* private fields */ }` — GM/T cryptographic profile implementing `CryptoProfile` DIP:
+- `pub fun GmTlcpProfile.New(kid: String, sm4Key16: Slice[U8], sm2Priv: gm.Sm2PrivateKey) -> Result[GmTlcpProfile,tcore.ArborError]` — Creates a `GmTlcpProfile` with one primary key (`kid`, 16-byte SM4 key, SM2 private key).
+- `pub fun GmTlcpProfile.FromMasterSecret(kid: String, masterSecret: String) -> Result[GmTlcpProfile,tcore.ArborError]` — Derives a deterministic `GmTlcpProfile` from a master secret (`>= 16` bytes) via SM3 domain separation.
+- `pub fun GmTlcpProfile.AddKey(self, kid: String, sm4Key16: Slice[U8], sm2Priv: gm.Sm2PrivateKey, makeActive: Bool) -> Result[Unit,tcore.ArborError]` — Registers a rotated key under `kid` (older keys remain readable for decryption/verification).
+- `pub fun GmTlcpProfile.Close(self)` — Explicitly zeroizes all SM4 keys and SM2 private keys in-place and closes the profile.
+- `pub fun GmTlcpProfile.ProfileName(self) -> String`
+- `pub fun GmTlcpProfile.Hash(self, data: Slice[U8]) -> List[U8]`
+- `pub fun GmTlcpProfile.SealEnvelope(self, keyId: String, plaintext: Slice[U8], aad: Slice[U8]) -> Result[tsec.EnvelopeCipher,tcore.ArborError]`
+- `pub fun GmTlcpProfile.OpenEnvelope(self, cipher: tsec.EnvelopeCipher, aad: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun GmTlcpProfile.Sign(self, keyId: String, msg: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun GmTlcpProfile.Verify(self, keyId: String, msg: Slice[U8], sig: Slice[U8]) -> Result[Bool,tcore.ArborError]`
+- `pub struct TlcpDualCertConfig { pub signCertDer: List[U8] pub signKey: List[U8] pub encCertDer: List[U8] pub encKey: List[U8] pub rootCasDer: List[List[U8]] pub serverName: String pub requireClientAuth: Bool pub suites: List[tlcp.TlcpSuite] }` — Fail-closed TLCP 1.1 (GM/T 0024) dual-certificate configuration enforcing:
+- `pub fun TlcpDualCertConfig.Validate(self) -> Result[Unit,tcore.ArborError]` — Strictly validates dual-cert separation, SM2 private keys, and `ECC_SM4_GCM_SM3` (`0xE053`) suite policy.
+- `pub fun TlcpDualCertConfig.ToServerConfig(self) -> Result[tlcp.TlcpServerConfig,tcore.ArborError]` — Builds a validated `tlcp.TlcpServerConfig` ready for `TlcpServerHandshake` / `TlcpServer.Accept`.
+- `pub fun TlcpDualCertConfig.ToClientConfig(rootCasDer: List[List[U8]], serverName: String) -> Result[tlcp.TlcpClientConfig,tcore.ArborError]` — Builds a strict `tlcp.TlcpClientConfig` with certificate verification always enabled (`insecureSkipVerify = false`).
+- `pub fun ParseAcceptLanguageHeader(header: String) -> List[String]` — Parses an RFC 9110 `Accept-Language` header into canonical BCP-47 tags ordered by descending `q` weight.
+- `pub fun ResolveAcceptLanguage(acceptLang: String, supportedLocales: List[String], defaultLocale: String) -> String` — Resolves the best matching locale tag from `Accept-Language` against `supportedLocales` using
+- `pub fun ResolveRequestLocale(catalog: i18n.Catalog, ctx: dyn tcore.RequestContext, defaultLocale: String) -> String` — Resolves the active locale for `ctx` from its `Accept-Language` header against `catalog.Locales()`.
+- `pub fun TranslateForContext(catalog: i18n.Catalog, ctx: dyn tcore.RequestContext, defaultLocale: String, key: String, params: Map[String,String]) -> Result[String,tcore.ArborError]` — Translates `key` with named `{param}` interpolation using the locale negotiated from `ctx`.
+- `pub fun TranslatePluralForContext(catalog: i18n.Catalog, ctx: dyn tcore.RequestContext, defaultLocale: String, baseKey: String, count: I64, params: Map[String,String]) -> Result[String,tcore.ArborError]` — Translates a cardinal pluralized key using the locale negotiated from `ctx`.
+- `pub fun I18nMiddleware(catalog: i18n.Catalog, defaultLocale: String) -> tweb.ArborMiddleware` — `ArborMiddleware` negotiating locale from `Accept-Language` and stamping `Content-Language`
+- `pub struct CronJobScheduler { /* private fields */ }` — Cron-driven recurring scheduler that enqueues `JobEnvelope` entries into a `TransactionalOutbox`
+- `pub fun CronJobScheduler.New(outbox: tdata.TransactionalOutbox) -> CronJobScheduler` — Creates a `CronJobScheduler` bound to `outbox`.
+- `pub fun CronJobScheduler.ScheduleOutboxJob(self, taskId: String, expr: String, topic: String, tenantId: String, payloadJson: String) -> Result[Unit,tcore.ArborError]` — Registers a cron schedule (`5-field` or `6-field` expression) that produces an outbox job on each matching tick.
+- `pub fun CronJobScheduler.TriggerDueAt(self, unixSec: I64) -> Result[I64,tcore.ArborError]` — Evaluates all registered schedules at `unixSec` and enqueues due jobs into `TransactionalOutbox`.
+- `pub fun CronJobScheduler.NextFireTimes(self, taskId: String, unixSec: I64, count: I64) -> Result[List[I64],tcore.ArborError]` — Computes the next `count` firing Unix timestamps after `unixSec` for `taskId`.
+- `pub fun CronJobScheduler.TaskCount(self) -> I64` — Returns the number of registered cron tasks.
+- `pub fun CronJobScheduler.TriggerNow(self) -> Result[I64,tcore.ArborError]` — Convenience wrapper invoking `TriggerDueAt(now)`.
+- `pub struct ArborKnowledgeStore { /* private fields */ }` — Production `KnowledgeStore` implementing HNSW vector search with mandatory tenant/ACL pre-filter
+- `pub fun ArborKnowledgeStore.New(dim: I64) -> Result[ArborKnowledgeStore,tcore.ArborError]` — Creates a new `ArborKnowledgeStore` for vectors of dimension `dim`.
+- `pub fun ArborKnowledgeStore.ChunkMarkdown(md: String, chunkTokens: I64, overlapTokens: I64) -> Result[List[String],tcore.ArborError]` — Splits Markdown text into overlapping token windows (defaults: `chunkTokens = 512`, `overlapTokens = 64`)
+- `pub fun ArborKnowledgeStore.UpsertChunks(self, ctx: dyn tcore.RequestContext, docId: String, chunks: List[tcore.KbChunk]) -> Result[I64,tcore.ArborError]`
+- `pub fun ArborKnowledgeStore.SearchHybrid(self, ctx: dyn tcore.RequestContext, query: tcore.KbQuery) -> Result[List[tcore.KbHit],tcore.ArborError]`
+- `pub fun ArborKnowledgeStore.DeleteDocument(self, ctx: dyn tcore.RequestContext, docId: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct ArborMcpBridge { /* private fields */ }` — Governance-enforced MCP JSON-RPC 2.0 bridge wrapping `mcp.McpServer` and `McpToolAdapter` plugins.
+- `pub fun ArborMcpBridge.New(serverName: String, serverVersion: String, codec: dyn tsec.SessionTokenCodec, rateLimiter: dyn tdata.RateLimitStore, policy: tsec.PolicyEngine, audit: dyn tsec.AuditSink, rateLimitPerMin: I64) -> ArborMcpBridge` — Creates a fail-closed `ArborMcpBridge` backed by auth codec, rate limiter, RBAC policy, and audit chain.
+- `pub fun ArborMcpBridge.RegisterTool(self, adapter: dyn tcore.McpToolAdapter) -> Result[Unit,tcore.ArborError]` — Registers a governed `McpToolAdapter`.
+- `pub fun ArborMcpBridge.HandleJsonRpc(self, ctx: tcore.ArborRequestContext, rawJsonRpc: String) -> String` — Handles a single JSON-RPC 2.0 MCP request (`initialize`, `tools/list`, `tools/call`)
+- `pub struct GrpcRouteBinding { pub grpcPath: String pub httpMethod: String pub httpPath: String }` — Maps a gRPC full method path (e.g. `"/orders.OrderService/CreateOrder"`) onto a `ArborApp` HTTP route.
+- `pub struct ArborGrpcAdapter { /* private fields */ }` — Zero-rewrite gRPC adapter forwarding metadata (`authorization`, `x-tenant-id`, `x-trace-id`, `idempotency-key`)
+- `pub fun ArborGrpcAdapter.New(app: tweb.ArborApp, resolver: tcore.TrustedProxyResolver, codec: Option[dyn tsec.SessionTokenCodec]) -> ArborGrpcAdapter` — Creates a `ArborGrpcAdapter` wrapping `app`, `resolver`, and optional `SessionTokenCodec`.
+- `pub fun ArborGrpcAdapter.BindMethod(self, binding: GrpcRouteBinding) -> Result[Unit,tcore.ArborError]` — Binds a gRPC unary full method path (must start with `/`) to an existing `ArborApp` route.
+- `pub fun ArborGrpcAdapter.HandleUnary(self, req: grpc.GrpcRequest, remoteIp: String) -> grpc.GrpcResponse` — Executes a `grpc.GrpcRequest` by bridging gRPC metadata into `ArborRequestContext`, authenticating via
+- `pub fun ArborGrpcAdapter.EncodeWireMessage(payload: List[U8]) -> List[U8]` — Encodes a JSON/binary payload into a length-prefixed gRPC wire frame via `dep_grpc`.
+- `pub enum ServiceDiscoveryConfig { Nacos(nacos.NacosConfig) Etcd(etcd.EtcdConfig) }` — Service discovery provider configuration supporting Nacos v2 (`dep_nacos`) and etcd v3 (`dep_etcd`).
+- `pub fun ServiceDiscoveryConfig.Validate(self) -> Result[Unit,tcore.ArborError]` — Validates the chosen service discovery configuration fail-closed before connecting.
+- `pub fun ServiceDiscoveryConfig.ProviderName(self) -> String` — Returns the provider identifier (`"nacos"` or `"etcd"`).
+- `pub fun NewMicroLengthFieldProtocol(maxFrameBytes: I64) -> Result[smart_socket.Protocol[List[U8]],tcore.ArborError]` — Creates a bounded length-field binary RPC protocol (`maxFrameBytes <= 4 MiB`) via `dep_smart_socket`.
+- `pub const MLPS3_MIN_WORM_RETENTION_DAYS: I64` — Minimum MLPS3 audit log retention period in days (GB/T 22239-2019: 6 months = 180 days).
+- `pub struct Mlps3TotpGuard { /* private fields */ }` — TOTP MFA guard enforcing encrypted TOTP seeds via `CryptoProfile`, constant-time code comparison,
+- `pub struct TotpEnrollment { pub sealedSecret: tsec.EnvelopeCipher pub otpAuthUri: String }` — Enrolled TOTP artifact holding the AEAD-sealed seed and `otpauth://` provisioning URI.
+- `pub fun Mlps3TotpGuard.New(profile: dyn tsec.CryptoProfile, keyId: String, issuer: String, periodSec: I64, digits: I64, window: I64) -> Result[Mlps3TotpGuard,tcore.ArborError]` — Creates an `Mlps3TotpGuard` (defaults: `periodSec = 30`, `digits = 6`, `window = 1`, `maxTrackedUsers = 65536`).
+- `pub fun Mlps3TotpGuard.EnrollSecret(self, subjectId: String, accountName: String, rawSecret: Slice[U8]) -> Result[TotpEnrollment,tcore.ArborError]` — Encrypts `rawSecret` under `CryptoProfile` bound to `subjectId` AAD and formats an `otpauth://totp/...` URI.
+- `pub fun Mlps3TotpGuard.VerifyCodeAt(self, subjectId: String, sealedSecret: tsec.EnvelopeCipher, code: String, unixSec: I64) -> Result[Unit,tcore.ArborError]` — Verifies `code` at `unixSec` using constant-time comparison and rejects replayed codes in the same or older step.
+- `pub struct Mlps3PasskeyGuard { /* private fields */ }` — WebAuthn / Passkey lifecycle guard enforcing single-use expiring challenges, strict Origin/RP-ID verification,
+- `pub fun Mlps3PasskeyGuard.New(cfg: webauthn.WebAuthnConfig) -> Result[Mlps3PasskeyGuard,tcore.ArborError]` — Creates an `Mlps3PasskeyGuard` with strict RP-ID and expected origin allowlist.
+- `pub fun Mlps3PasskeyGuard.BeginChallengeAt(self, subjectId: String, purpose: String, ttlMs: I64, nowMs: I64) -> Result[String,tcore.ArborError]` — Issues a single-use CSPRNG WebAuthn challenge bound to `(subjectId, purpose)` (`purpose`: `"register"` or `"login"`).
+- `pub fun Mlps3PasskeyGuard.VerifyClientDataAndConsumeAt(self, subjectId: String, purpose: String, challenge: String, clientDataJson: String, nowMs: I64) -> Result[Unit,tcore.ArborError]` — Atomically consumes `challenge` and verifies `clientDataJson` (type, challenge, origin) via `dep_webauthn`.
+- `pub fun Mlps3PasskeyGuard.FinishAssertionAt(self, subjectId: String, cred: webauthn.StoredCredential, challenge: String, clientDataJson: String, authData: Slice[U8], signature: Slice[U8], nowMs: I64) -> Result[webauthn.StoredCredential,tcore.ArborError]` — Verifies a full WebAuthn assertion (single-use challenge + Origin + RP-ID + signature + monotonic sign-count)
+- `pub fun Mlps3PasskeyGuard.EncodeCredentialCbor(cred: webauthn.StoredCredential) -> Result[List[U8],tcore.ArborError]` — Encodes a `StoredCredential` deterministically via `dep_cbor` for compact DB/KMS persistence.
+- `pub fun Mlps3PasskeyGuard.DecodeCredentialCbor(raw: Slice[U8]) -> Result[webauthn.StoredCredential,tcore.ArborError]` — Decodes a deterministic CBOR credential blob back into `webauthn.StoredCredential`.
+- `pub struct WormArchiveReceipt { pub key: String pub sha256Hex: String pub retainDays: I64 pub retentionMode: String pub fromSeq: I64 pub toSeq: I64 pub manifestJson: String }` — Receipt returned after archiving a verified `AuditChain` batch to WORM object storage.
+- `pub struct WormAuditArchiver { /* private fields */ }` — MLPS3 WORM (Write-Once-Read-Many) audit batch archiver enforcing `retainDays >= 180`
+- `pub fun WormAuditArchiver.New(storage: dyn tdata.ObjectStorage, bucket: String, retainDays: I64) -> Result[WormAuditArchiver,tcore.ArborError]` — Constructs a `WormAuditArchiver`. Hard-rejects `retainDays < 180` per MLPS3 (GB/T 22239-2019).
+- `pub fun WormAuditArchiver.ArchiveBatch(self, ctx: dyn tcore.RequestContext, chain: tsec.AuditChain, fromSeq: I64, toSeq: I64, year: I64, month: I64, day: I64) -> Result[WormArchiveReceipt,tcore.ArborError]` — Verifies `chain` across `[fromSeq..toSeq]`, builds a SHA-256 COMPLIANCE WORM manifest,
+- `pub fun WormAuditArchiver.ReadArchive(self, ctx: dyn tcore.RequestContext, key: String) -> Result[tdata.ObjectData,tcore.ArborError]` — Reads an archived WORM audit batch (`auditor`-only; rejects `sysadmin`/`secadmin`/`member` with `403`).
+- `pub struct StartedRequestSpan { pub span: otel.Span pub traceparent: String }` — Return value of `ArborOtelBridge.StartRequestSpan`.
+- `pub struct ArborOtelBridge { /* private fields */ }` — Bridges `arbor` HTTP/RPC requests with W3C `traceparent` propagation and OTLP JSON trace/metric export.
+- `pub fun ArborOtelBridge.New(serviceName: String) -> ArborOtelBridge` — Initializes an OpenTelemetry tracer + meter bridge bound to `serviceName`.
+- `pub fun ArborOtelBridge.ExtractTraceparent(headers: Map[String,String]) -> Option[otel.SpanContext]` — Extracts a W3C `traceparent` header into an `otel.SpanContext` (returns `.None` if absent or malformed).
+- `pub fun ArborOtelBridge.FormatTraceparent(ctx: otel.SpanContext) -> String` — Formats `ctx` as a canonical 55-char W3C `traceparent` header value.
+- `pub fun ArborOtelBridge.StartRequestSpan(self, method: String, route: String, tenantId: String) -> StartedRequestSpan` — Starts a server span for `(method, route)` and returns `StartedRequestSpan`.
+- `pub fun ArborOtelBridge.ExportPendingTracesJson(self, maxCount: I64) -> String` — Drains up to `maxCount` finished spans and encodes them into an OTLP/JSON traces payload.
+- `pub fun ArborOtelBridge.PendingSpanCount(self) -> I64` — Returns the number of finished spans awaiting export.
+- `pub fun ArborOtelBridge.ExportMetricsJson(self) -> String` — Snapshots current metrics into an OTLP/JSON metrics payload.
+- `pub struct PqcHybridProfile { /* private fields */ }` — NIST FIPS 203/204 Post-Quantum Hybrid `CryptoProfile`:
+- `pub fun PqcHybridProfile.Generate(kid: String) -> Result[PqcHybridProfile,tcore.ArborError]` — Generates a fresh CSPRNG `PqcHybridProfile` (`ML-KEM-768` + `ML-DSA-65`) under `kid`.
+- `pub fun PqcHybridProfile.FromMasterSecret(kid: String, masterSecret: String) -> Result[PqcHybridProfile,tcore.ArborError]` — Derives a deterministic `PqcHybridProfile` from a master secret (`>= 16` bytes) via SHAKE256 domain separation.
+- `pub fun PqcHybridProfile.FromKeyPairs(kid: String, kemKp: pqc.MlKemKeyPair, dsaKp: pqc.MlDsaKeyPair) -> Result[PqcHybridProfile,tcore.ArborError]` — Wraps pre-generated `ML-KEM-768` and `ML-DSA-65` key pairs under `kid`.
+- `pub fun PqcHybridProfile.Close(self)` — Explicitly zeroizes all `ML-KEM-768` decapsulation keys and `ML-DSA-65` signing keys.
+- `pub fun PqcHybridProfile.ProfileName(self) -> String`
+- `pub fun PqcHybridProfile.Hash(self, data: Slice[U8]) -> List[U8]`
+- `pub fun PqcHybridProfile.SealEnvelope(self, keyId: String, plaintext: Slice[U8], aad: Slice[U8]) -> Result[tsec.EnvelopeCipher,tcore.ArborError]`
+- `pub fun PqcHybridProfile.OpenEnvelope(self, cipher: tsec.EnvelopeCipher, aad: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun PqcHybridProfile.Sign(self, keyId: String, msg: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun PqcHybridProfile.Verify(self, keyId: String, msg: Slice[U8], sig: Slice[U8]) -> Result[Bool,tcore.ArborError]`
+- `pub struct PqcTlsConfig { pub serverName: String pub alpnProtocols: List[String] pub enablePostQuantum: Bool pub insecureSkipVerify: Bool }` — Fail-closed TLS 1.3 Post-Quantum Hybrid (`X25519MLKEM768`) transport builder wrapping `dep_tls`.
+- `pub fun PqcTlsConfig.BuildClientConfig(self) -> Result[tls.TlsClientConfig,tcore.ArborError]` — Builds a strict TLS 1.3 client config enforcing `X25519MLKEM768` hybrid key exchange and certificate verification.
+- `pub fun PqcTlsConfig.BuildServerConfig(self, certPem: String, ed25519KeyPem: String) -> Result[tls.TlsServerConfig,tcore.ArborError]` — Builds a strict TLS 1.3 server config from PEM cert chain & PKCS#8 Ed25519 key enforcing `X25519MLKEM768`.
+- `pub fun PqcTlsConfig.GenerateHybridKeyShares() -> Result[tls.ClientKeyShares,tcore.ArborError]` — Generates fresh ephemeral `X25519MLKEM768` + `X25519` client key shares via `dep_tls` (smoke check for PQ group support).
+- `pub struct JobQueueAdapter { /* private fields */ }` — Adapter bridging `arbor` domain jobs & `JobEnvelope` into any `queue.JobBroker` DIP backend.
+- `pub fun JobQueueAdapter.New(broker: dyn jq.JobBroker, defaultQueue: String) -> JobQueueAdapter` — Creates a `JobQueueAdapter` backed by any `queue.JobBroker` implementation.
+- `pub fun JobQueueAdapter.NewInMemory(maxQueueSize: I64, defaultQueue: String) -> JobQueueAdapter` — Creates a `JobQueueAdapter` backed by an in-memory `jq.MemoryBroker` (ideal for tests & single-node).
+- `pub fun JobQueueAdapter.EnqueueEnvelopeAt(self, env: tdata.JobEnvelope, queue: String, priority: I64, delayMs: I64, nowMs: I64) -> Result[jq.Job,tcore.ArborError]` — Enqueues a `arbor.data.JobEnvelope` onto the broker with priority, optional delay, and `UniqueKey` dedup.
+- `pub fun JobQueueAdapter.EnqueueFromContextAt(self, ctx: dyn tcore.RequestContext, kind: String, payloadJson: String, uniqueKey: String, priority: I64, nowMs: I64) -> Result[jq.Job,tcore.ArborError]` — Enqueues a background job directly from an active `RequestContext`, propagating tenant/trace metadata.
+- `pub fun JobQueueAdapter.PromoteScheduledAt(self, nowMs: I64) -> Result[I64,tcore.ArborError]` — Promotes delayed jobs whose `runAtMs <= nowMs` to ready state.
+- `pub fun JobQueueAdapter.DequeueAt(self, queues: List[jq.QueueWeight], mode: jq.QueueScheduleMode, nowMs: I64) -> Result[Option[jq.Job],tcore.ArborError]` — Dequeues the next eligible job according to queue weights and scheduling mode.
+- `pub fun JobQueueAdapter.AckAt(self, jobId: String, nowMs: I64) -> Result[Unit,tcore.ArborError]` — Acknowledges successful completion of `jobId`.
+- `pub fun JobQueueAdapter.NackAt(self, jobId: String, errMsg: String, retryDelayMs: I64, nowMs: I64) -> Result[jq.JobState,tcore.ArborError]` — Negative-acknowledges `jobId`, scheduling a retry or moving it to DLQ once `maxAttempts` is exhausted.
+- `pub fun JobQueueAdapter.InspectDlq(self, limit: I64) -> Result[List[jq.Job],tcore.ArborError]` — Inspects up to `limit` dead-lettered jobs.
+- `pub fun JobQueueAdapter.ReplayDlqAt(self, jobId: String, nowMs: I64) -> Result[jq.Job,tcore.ArborError]` — Replays a dead-lettered job back into ready state.
+- `pub fun JobQueueAdapter.StatsAt(self, nowMs: I64) -> Result[jq.QueueStats,tcore.ArborError]` — Returns point-in-time queue statistics (supporting Prometheus text export).
+- `pub struct RedisStateStore { /* private fields */ }` — Pooled Redis implementation of `StateStore` (`SET ... PX`, `SET ... NX PX`, `GET`, `DEL`).
+- `pub fun RedisStateStore.Connect(host: String, port: I64, keyPrefix: String) -> Result[RedisStateStore,tcore.ArborError]` — Opens a pooled `RedisStateStore` targeting `host:port`.
+- `pub fun RedisStateStore.FromPool(pool: redis.Pool, keyPrefix: String) -> RedisStateStore` — Wraps an existing `redis.Pool`.
+- `pub fun RedisStateStore.Close(self)` — Closes all pooled connections.
+- `pub fun RedisStateStore.Ping(self) -> Result[String,tcore.ArborError]` — Executes `PING` against the Redis / `lin-redis` server.
+- `pub fun RedisStateStore.Get(self, key: String) -> Result[Option[List[U8]],tcore.ArborError]`
+- `pub fun RedisStateStore.Set(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError]`
+- `pub fun RedisStateStore.SetIfAbsent(self, key: String, val: List[U8], ttl: time.Duration) -> Result[Bool,tcore.ArborError]`
+- `pub fun RedisStateStore.Delete(self, key: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct RedisCacheStore { /* private fields */ }` — Pooled Redis implementation of `CacheStore` with namespace isolation.
+- `pub fun RedisCacheStore.FromPool(pool: redis.Pool, keyPrefix: String) -> RedisCacheStore` — Wraps a `redis.Pool` as a namespaced `CacheStore`.
+- `pub fun RedisCacheStore.Close(self)` — Closes the underlying pool.
+- `pub fun RedisCacheStore.GetBytes(self, ns: String, key: String) -> Result[Option[List[U8]],tcore.ArborError]`
+- `pub fun RedisCacheStore.PutBytes(self, ns: String, key: String, val: List[U8], ttl: time.Duration) -> Result[Unit,tcore.ArborError]`
+- `pub fun RedisCacheStore.Invalidate(self, ns: String, key: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct RedisRateLimitStore { /* private fields */ }` — Distributed fixed-window `RateLimitStore` backed by Redis `INCR` + `PEXPIRE` / `PTTL`.
+- `pub fun RedisRateLimitStore.FromPool(pool: redis.Pool, keyPrefix: String) -> RedisRateLimitStore` — Wraps a `redis.Pool` as a distributed `RateLimitStore`.
+- `pub fun RedisRateLimitStore.Close(self)` — Closes the underlying pool.
+- `pub fun RedisRateLimitStore.Allow(self, bucket: String, limit: I64, window: time.Duration) -> Result[tdata.RateDecision,tcore.ArborError]`
+- `pub fun SanitizeSpreadsheetCell(raw: String) -> String` — Sanitizes an untrusted cell string against OWASP spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
+- `pub fun ExportTableXlsx(sheetName: String, headers: List[String], rows: List[List[String]]) -> Result[List[U8],tcore.ArborError]` — Exports a tabular report (`headers` + `rows`) into an OOXML `.xlsx` byte payload with formula-injection neutralization.
+- `pub fun ExportTablePdf(title: String, headers: List[String], rows: List[List[String]]) -> Result[List[U8],tcore.ArborError]` — Exports a tabular report (`title`, `headers`, `rows`) into a pure-Lin PDF document byte payload.
+- `pub fun ExportChartSvg(kind: chart.ChartKind, title: String, labels: List[String], seriesName: String, values: List[F64]) -> Result[String,tcore.ArborError]` — Renders a Lin Cyan themed SVG chart (`Bar` or `Line`) via `dep_chart.RenderSvg`.
+- `pub enum ReportExportFormat { Xlsx Pdf Html Table }` — Supported enterprise report export formats powered by `dep_report`.
+- `pub fun ReportExportFormat.Parse(raw: String) -> Result[ReportExportFormat,tcore.ArborError]` — Parses a format label (`xlsx | pdf | html | table`) case-insensitively.
+- `pub fun ReportExportFormat.Extension(self) -> String` — Returns the lowercase file extension for this export format.
+- `pub fun RenderEnterpriseReport(doc: report.ReportDocument, format: ReportExportFormat) -> Result[report.RenderedReport,tcore.ArborError]` — Renders a declarative `report.ReportDocument` (with bands, grouping, exact decimal aggregations,
+- `pub fun BuildReportExportResponse(doc: report.ReportDocument, format: ReportExportFormat, filenameBase: String, prodMode: Bool) -> Result[tweb.ArborResponse,tcore.ArborError]` — Builds a security-hardened HTTP `ArborResponse` exporting `doc` in `format` with safe
+- `pub fun ReportExportHandler(docBuilder: Func(dyn tcore.RequestContext,String)->Result[report.ReportDocument,tcore.ArborError], defaultFormat: ReportExportFormat, filenameBase: String, prodMode: Bool) -> tweb.ArborHandler` — Enterprise report export route helper returning a `ArborHandler` that reads `X-Report-Format`
+- `pub struct S3ObjectStorage { /* private fields */ }` — Production `ObjectStorage` backed by AWS SigV4 `s3.S3Client` (RustFS / MinIO / `lin-s3` / AWS S3 / R2 / OSS).
+- `pub fun S3ObjectStorage.New(cfg: tdata.S3StorageConfig, audit: Option[tsec.AuditChain]) -> Result[S3ObjectStorage,tcore.ArborError]` — Constructs an `S3ObjectStorage` from validated `S3StorageConfig`.
+- `pub fun S3ObjectStorage.Config(self) -> s3.S3Config` — Returns the underlying `s3.S3Config` (useful for verifying endpoint/path-style configuration).
+- `pub fun S3ObjectStorage.Close(self)` — Releases idle HTTP keep-alive connections held by `s3.S3Client`.
+- `pub fun S3ObjectStorage.BackendName(self) -> String`
+- `pub fun S3ObjectStorage.PutObject(self, meta: tdata.ObjectMeta, data: Slice[U8]) -> Result[tdata.ObjectMeta,tcore.ArborError]`
+- `pub fun S3ObjectStorage.GetObject(self, bucket: String, key: String, callerTenantId: String) -> Result[tdata.ObjectData,tcore.ArborError]`
+- `pub fun S3ObjectStorage.DeleteObject(self, bucket: String, key: String, callerTenantId: String) -> Result[Unit,tcore.ArborError]`
+- `pub fun S3ObjectStorage.HeadObject(self, bucket: String, key: String, callerTenantId: String) -> Result[tdata.ObjectMeta,tcore.ArborError]`
+- `pub fun S3ObjectStorage.PresignGet(self, bucket: String, key: String, _originalFilename: String, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError]`
+- `pub fun S3ObjectStorage.PresignPut(self, bucket: String, key: String, _contentType: String, maxBytes: I64, expiresSec: I64, nowSec: I64) -> Result[String,tcore.ArborError]`
+- `pub fun BuildSmartHttpTlcpHook(dualCfg: TlcpDualCertConfig) -> Result[tweb.SmartHttpTlcpHookConfig,tcore.ArborError]` — Validates `dualCfg` (distinct SM2 signing & encryption certs/keys + `ECC_SM4_GCM_SM3`) via `dep_tlcp`
+- `pub fun AttachTlcpDualCertToSmartHttp(adapter: tweb.SmartHttpAdapter, dualCfg: TlcpDualCertConfig, customizer: Option[tweb.SmartHttpServerCustomizer]) -> Result[tweb.SmartHttpAdapter,tcore.ArborError]` — Validates and attaches a GM/T 0024 SM2 TLCP dual-cert hook onto `adapter` (with optional server customizer).
+- `pub fun BuildSmartHttpPqcTlsHook(pqcCfg: PqcTlsConfig, certPem: String, ed25519KeyPem: String) -> Result[tweb.SmartHttpTlsHookConfig,tcore.ArborError]` — Validates `pqcCfg` (`enablePostQuantum = true`) against `certPem` / `ed25519KeyPem` via `dep_tls`
+- `pub fun AttachPqcTlsToSmartHttp(adapter: tweb.SmartHttpAdapter, pqcCfg: PqcTlsConfig, certPem: String, ed25519KeyPem: String, customizer: Option[tweb.SmartHttpServerCustomizer]) -> Result[tweb.SmartHttpAdapter,tcore.ArborError]` — Validates and attaches a `PqcTlsConfig` hook onto `adapter` (with optional server customizer).
+- `pub struct ArborEmail { pub from: String pub to: List[String] pub subject: String pub textBody: String pub htmlBody: String }` — Outbound transactional email message passed to `SmtpMailer`.
+- `pub struct SmtpMailer { /* private fields */ }` — Safe transactional SMTP mailer wrapping `dep_smtp.SmtpClient`.
+- `pub fun SmtpMailer.New(cfg: smtp.SmtpConfig, defaultFrom: String) -> Result[SmtpMailer,tcore.ArborError]` — Constructs a validated `SmtpMailer` from `smtp.SmtpConfig`.
+- `pub fun SmtpMailer.BuildMimeBytes(self, msg: ArborEmail) -> Result[List[U8],tcore.ArborError]` — Validates `msg` addresses & headers and builds RFC 5322 MIME bytes (usable offline in unit tests & outbox workers).
+- `pub fun SmtpMailer.Send(self, msg: ArborEmail) -> Result[Unit,tcore.ArborError]` — Sends `msg` over the configured SMTP transport (STARTTLS / implicit TLS).
+- `pub fun MapValidationErrors(errs: validator.ValidationErrors) -> tcore.ArborError` — Converts `validator.ValidationErrors` into a structured `422 Unprocessable Entity` `ArborError`.
+- `pub fun RunValidator(check: Func(var validator.Validator)->Unit) -> Result[Unit,tcore.ArborError]` — Runs a `validator.Validator` closure and maps any collected errors to RFC 9457 `ArborError`.
+- `pub fun ValidateJsonPayload(body: String, check: Func(json.Value,var validator.Validator)->Unit) -> Result[json.Value,tcore.ArborError]` — Parses `body` as a JSON object and validates it using `check`, returning `400` on invalid JSON
+- `pub fun JsonStringField(obj: json.Value, key: String) -> String` — Helper extracting a string field from a `json.Value` object (returns `""` if absent or non-string).
+- `pub fun ValidatePrcIdentityJson(body: String) -> Result[json.Value,tcore.ArborError]` — Validates a PRC compliance payload containing `email`, `mobile`, `resident_id` (GB 11643-1999),
+- `pub fun ValidationMiddleware(check: Func(json.Value,var validator.Validator)->Unit) -> tweb.ArborMiddleware` — Middleware enforcing `validator.Validator` rules on incoming JSON payloads before invoking `next`.
+- `pub struct WebhookHook { /* private fields */ }` — Bridges `webhook` signing, fail-closed SSRF outbound delivery, and inbound verification into `arbor`.
+- `pub fun WebhookHook.New(secretStr: String, cfg: webhook.DispatcherConfig, resolver: dyn webhook.HostResolver, transport: dyn webhook.WebhookTransport, dlq: Option[webhook.DlqCallback]) -> Result[WebhookHook,tcore.ArborError]` — Creates a `WebhookHook` using a Standard Webhooks `whsec_<base64>` secret and pluggable
+- `pub fun WebhookHook.SignPayload(self, webhookId: String, timestampSec: I64, payloadJson: String) -> Result[webhook.SignedHeaders,tcore.ArborError]` — Signs `(webhookId, timestampSec, payloadJson)` using Standard Webhooks 1.0 (`v1,<b64-hmac>`).
+- `pub fun WebhookHook.DispatchSignedAt(self, webhookId: String, targetUrl: String, payloadJson: String, nowSec: I64, nowMs: I64) -> Result[webhook.DeliveryReport,tcore.ArborError]` — Dispatches a signed outbound webhook with SSRF defense, retry backoff, circuit breaker, and DLQ.
+- `pub fun WebhookHook.VerifyInbound(self, headers: Map[String,String], payload: String, nowSec: I64) -> Result[webhook.VerifiedWebhook,tcore.ArborError]` — Verifies inbound Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`).
+- `pub fun WebhookHook.InboundVerifyMiddleware(self, nowSecFn: Func()->I64) -> tweb.ArborMiddleware` — `ArborMiddleware` verifying incoming Standard Webhooks signatures before running the route handler.
+- `pub const DEFAULT_WS_MAX_FRAME_BYTES: I64` — Default maximum WebSocket frame payload (`64 KiB`).
+- `pub struct WsUpgradeSession { pub principal: tcore.Principal pub acceptKey: String pub maxFrameBytes: I64 pub subprotocol: String }` — Authenticated WebSocket upgrade outcome returned by `WsUpgradeGuard.VerifyUpgrade`.
+- `pub struct WsUpgradeGuard { /* private fields */ }` — Fail-closed WebSocket upgrade guard enforcing Origin allowlist, single-use `TicketStore`, and frame size limits.
+- `pub fun WsUpgradeGuard.New(allowedOrigins: List[String], tickets: tsec.TicketStore, maxFrameBytes: I64, subprotocol: String) -> WsUpgradeGuard` — Creates a `WsUpgradeGuard` with explicit `allowedOrigins` and `maxFrameBytes` (default `65536`).
+- `pub fun WsUpgradeGuard.VerifyUpgradeAt(self, headers: Map[String,String], ticket: String, nowMs: I64) -> Result[WsUpgradeSession,tcore.ArborError]` — Validates `Origin`, `Sec-WebSocket-Key`, and single-use `ticket` before upgrading to WebSocket.
+- `pub fun WsUpgradeGuard.ValidateFrame(self, frame: ws.Frame) -> Result[Unit,tcore.ArborError]` — Validates an inbound WebSocket text/binary frame payload against `maxFrameBytes` (`<= 64 KiB`) and UTF-8 rules.
+- `pub fun WsUpgradeGuard.BuildTextFrame(self, text: String) -> Result[ws.Frame,tcore.ArborError]` — Builds a bounded outbound WebSocket text frame.
+- `pub fun WsUpgradeGuard.AcceptOptions(self) -> ws.AcceptOptions` — Returns `ws.AcceptOptions` configured with this guard's subprotocol.
+- `pub fun FeaturesModuleActive() -> Bool` — Returns `true` when the `arbor.features` module is linked.
+
+## Module `arbor.install` [Requires: `HAS_FS`]
+5-layer hardened ThinkPHP-style `/_install` graphical & Sans-IO JSON installation wizard.
+- `pub const DEFAULT_INSTALL_MAX_TOKEN_FAILURES: I64` — Default maximum consecutive invalid bootstrap token attempts before locking installation.
+- `pub const INSTALL_SESSION_COOKIE: String` — Cookie names used exclusively by the `/_install` wizard (`Path=/_install`).
+- `pub const INSTALL_CSRF_COOKIE: String` — Cookie names used exclusively by the `/_install` wizard (`Path=/_install`).
+- `pub trait InstallLockStore { fun Exists(self) -> Bool fun Read(self) -> Result[Option[String],tcore.ArborError] fun WriteAtomic(self, content: String) -> Result[Unit,tcore.ArborError] }` — External `install.lock` persistence DIP trait (`FileInstallLockStore` under `HAS_FS` or `MemoryInstallLockStore` for WASM/tests).
+- `pub struct InstallLockRecord { pub version: String pub installedAtMs: I64 pub dbDriver: String pub migrationsSha256: String pub adminId: String pub signatureHex: String }` — Signed metadata stored in external `install.lock`.
+- `pub enum InstallLockStatus { Unlocked Locked(InstallLockRecord) Tampered(String) }` — Verified state of external `install.lock`.
+- `pub fun InstallLockStatus.Label(self) -> String` — Returns a concise status badge label (`"unlocked"`, `"locked"`, or `"tampered"`).
+- `pub struct InstallMigrationFileResult { pub version: I64 pub name: String pub sha256: String pub status: String pub durationMs: I64 }` — Per-migration execution receipt echoed by `POST /_install/migrate`.
+- `pub struct InstallMigrationReport { pub driver: String pub appliedCount: I64 pub totalCount: I64 pub migrationsSha256: String pub files: List[InstallMigrationFileResult] }` — Aggregate report returned by `POST /_install/migrate`.
+- `pub trait InstallDbAdapter { fun TestConnection(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[String,tcore.ArborError] fun RunMigrations(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[InstallMigrationReport,tcore.ArborError] }` — Database connection & `@Embed` migration adapter DIP trait for `/_install`.
+- `pub struct MemoryInstallLockStore { /* private fields */ }` — Thread-safe in-memory `InstallLockStore` for WASM targets and deterministic unit tests.
+- `pub fun MemoryInstallLockStore.New() -> MemoryInstallLockStore` — Creates an empty (unlocked) in-memory `InstallLockStore`.
+- `pub fun MemoryInstallLockStore.Content(self) -> Option[String]` — Returns the raw stored lock content if present.
+- `pub fun MemoryInstallLockStore.TamperForTest(self, corruptedContent: String)` — Test helper simulating disk tampering of `install.lock`.
+- `pub fun MemoryInstallLockStore.Exists(self) -> Bool`
+- `pub fun MemoryInstallLockStore.Read(self) -> Result[Option[String],tcore.ArborError]`
+- `pub fun MemoryInstallLockStore.WriteAtomic(self, content: String) -> Result[Unit,tcore.ArborError]`
+- `pub struct EmbeddedInstallDbAdapter { /* private fields */ }` — Concrete `InstallDbAdapter` executing `@Embed` rolling SQL migrations via `DbMigrationExecutor` / `RunEmbeddedMigrations`.
+- `pub fun EmbeddedInstallDbAdapter.New(migrationsFs: embed.Fs, database: Option[db.Database], tableName: String, failOnRollingError: Bool) -> EmbeddedInstallDbAdapter` — Creates an adapter backed by `@Embed` SQL migrations and an optional live `db.Database`.
+- `pub fun EmbeddedInstallDbAdapter.TestConnection(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[String,tcore.ArborError]`
+- `pub fun EmbeddedInstallDbAdapter.RunMigrations(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[InstallMigrationReport,tcore.ArborError]`
+- `pub struct InstalledAdminAccount { pub id: String pub username: String pub email: String pub role: String pub passwordHash: String }` — Optional three-officer administrator records provisioned when MLPS3 mode is enabled in `/_install`.
+- `pub struct InstallWizardConfig { pub appName: String pub version: String pub env: tcore.AppEnv pub bootstrapToken: String pub lockSigningKey: String pub configOutputPath: String pub configWriter: Option[Func(String,String)->Result[Unit,tcore.ArborError]] pub auditSink: Option[dyn tsec.AuditSink] pub maxTokenFailures: I64 pub passwordPolicy: tsec.PasswordPolicy pub cookieSecure: Bool }` — Configuration for `InstallWizard`.
+- `pub struct InstallWizard { /* private fields */ }` — 5-layer hardened `/_install` wizard controller mountable on `ArborApp`.
+- `pub fun GenerateInstallBootstrapToken() -> Result[String,tcore.ArborError]` — Generates a 128-bit CSPRNG bootstrap token formatted as 32 lowercase hexadecimal characters.
+- `pub fun ValidateExternalFilePath(rawPath: String, label: String) -> Result[String,tcore.ArborError]` — Validates an external output path (`arbor.toml` / `install.lock`), rejecting traversal, NUL, and control characters.
+- `pub fun EscapeTomlString(s: String) -> String` — Escapes a string value safely for TOML double-quoted strings (prevents TOML injection).
+- `pub fun SignInstallLock(rec: InstallLockRecord, signingKey: Slice[U8]) -> InstallLockRecord` — Signs an `InstallLockRecord` using HMAC-SHA256 over its canonical fields.
+- `pub fun FormatInstallLockJson(rec: InstallLockRecord) -> String` — Serializes a signed `InstallLockRecord` to deterministic JSON.
+- `pub fun VerifyInstallLock(raw: String, signingKey: Slice[U8]) -> Result[InstallLockRecord,tcore.ArborError]` — Parses and cryptographically verifies an `install.lock` payload in constant time.
+- `pub fun ValidateInstallAdminPassword(password: String, policy: tsec.PasswordPolicy) -> Result[Unit,tcore.ArborError]` — Validates administrator password against MLPS3 complexity AND common weak-password blocklist.
+- `pub fun ValidateInstallDbUrl(driver: tcore.DbDriverKind, dbUrl: String) -> Result[Unit,tcore.ArborError]` — Validates a database URL against the selected driver and blocks control-character / CRLF injection.
+- `pub fun InstallWizard.New(cfg: InstallWizardConfig, lockStore: dyn InstallLockStore, dbAdapter: dyn InstallDbAdapter) -> Result[InstallWizard,tcore.ArborError]` — Constructs a new `InstallWizard` with a pluggable `InstallLockStore` and `InstallDbAdapter`.
+- `pub fun InstallWizard.BootstrapToken(self) -> String` — Returns the active one-time bootstrap token while uninstalled (empty string once locked).
+- `pub fun InstallWizard.IsTokenLocked(self) -> Bool` — Returns `true` if the bootstrap token has been locked out after repeated failures.
+- `pub fun InstallWizard.WrittenToml(self) -> String` — Returns the last generated external `arbor.toml` text (for inspection/tests).
+- `pub fun InstallWizard.LockStatus(self) -> InstallLockStatus` — Verifies the current external `install.lock` state (Unlocked / Locked / Tampered).
+- `pub fun InstallWizard.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse` — Dispatches any `/_install` or `/_install/*` request through all 5 defense layers.
+- `pub fun BuildExternalArborToml(appName: String, env: tcore.AppEnv, host: String, port: I64, dbDriver: tcore.DbDriverKind, dbUrl: String, jwtSecret: String) -> String` — Builds a strictly escaped external `arbor.toml` file (ARBOR006 compliant).
+- `pub fun InstallWizard.DispatchInstall(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse`
+- `pub fun InstallWizard.IsInstalled(self) -> Bool`
+- `pub fun InstallWizard.LockStatusLabel(self) -> String`
+- `pub struct FileInstallLockStore { /* private fields */ }` — Atomic temp+rename `InstallLockStore` backed by the host filesystem (`BuildTarget.HAS_FS`).
+- `pub fun FileInstallLockStore.New(lockPath: String) -> Result[FileInstallLockStore,tcore.ArborError]` — Creates a `FileInstallLockStore` for `lockPath` after rejecting path traversal and control bytes.
+- `pub fun FileInstallLockStore.Path(self) -> String` — Returns the validated path of the lock file.
+- `pub fun FileInstallLockStore.Exists(self) -> Bool`
+- `pub fun FileInstallLockStore.Read(self) -> Result[Option[String],tcore.ArborError]`
+- `pub fun FileInstallLockStore.WriteAtomic(self, content: String) -> Result[Unit,tcore.ArborError]`
+- `pub fun WriteExternalArborTomlAtomic(outPath: String, content: String) -> Result[Unit,tcore.ArborError]` — Atomically writes an external `arbor.toml` file via temp+rename (`ARBOR006` compliant).
+- `pub fun LookupInstallTokenEnv() -> Option[String]` — Looks up `ARBOR_INSTALL_TOKEN` from host process environment when available.
+- `pub fun LookupInstallLockKeyEnv() -> Option[String]` — Looks up `ARBOR_INSTALL_LOCK_KEY` from host process environment for signing external `install.lock`.
+- `pub fun InstallHostHasFs() -> Bool` — Checks whether the target host supports atomic filesystem writes for installation preflight.
+- `pub struct DirInstallDbAdapter { /* private fields */ }` — Filesystem-directory `InstallDbAdapter` loading rolling SQL migrations from `db/migrations/` (`BuildTarget.HAS_FS`).
+- `pub fun DirInstallDbAdapter.New(migrationsDir: String, database: Option[db.Database], tableName: String, failOnRollingError: Bool) -> DirInstallDbAdapter` — Creates a directory-backed `InstallDbAdapter` for scaffolded apps whose SQL files live in `db/migrations/`.
+- `pub fun DirInstallDbAdapter.TestConnection(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[String,tcore.ArborError]`
+- `pub fun DirInstallDbAdapter.RunMigrations(self, driver: tcore.DbDriverKind, dbUrl: String) -> Result[InstallMigrationReport,tcore.ArborError]`
+
+## Module `arbor.security`
+Tamper-evident cryptographic audit chain (`AuditSink` DIP, `AuditChain` with hash chaining + signatures + `VerifyRange`).
+- `pub struct AuditEvent { pub eventId: String pub action: String pub resource: String pub resourceId: String pub outcome: String pub actorId: String pub tenantId: String pub clientIp: String pub traceId: String pub platform: String pub clientVersion: String pub detail: String pub timestampMs: I64 }` — Structured security and compliance audit event (includes `X-Platform` / `X-Client-Version` metadata).
+- `pub fun AuditEvent.FromContext(ctx: dyn tcore.RequestContext, action: String, resource: String, resourceId: String, outcome: String, detail: String) -> AuditEvent` — Constructs an `AuditEvent` pre-populated with `RequestContext` trace, tenant, actor, IP, and client platform metadata.
+- `pub struct AuditRecord { pub seq: I64 pub prevHashHex: String pub hashHex: String pub signatureHex: String pub keyId: String pub event: AuditEvent }` — Persisted tamper-evident audit chain node (`H_i = Hash(H_{i-1} || canonical_payload)` + signature).
+- `pub struct AuditReceipt { pub seq: I64 pub hashHex: String pub signatureHex: String }` — Receipt returned when an audit event is committed to an `AuditSink`.
+- `pub struct AuditVerifyReport { pub valid: Bool pub checkedCount: I64 pub firstTamperedSeq: I64 pub reason: String }` — Result of verifying an audit chain range `[fromSeq, toSeq]`.
+- `pub trait AuditSink { fun Append(self, ev: AuditEvent) -> Result[AuditReceipt,tcore.ArborError] fun VerifyRange(self, fromSeq: I64, toSeq: I64) -> Result[AuditVerifyReport,tcore.ArborError] fun Flush(self) -> Result[Unit,tcore.ArborError] }` — 5. AuditSink DIP trait (Spec 86 §2.2).
+- `pub struct AuditBatchSeal { pub startSeq: I64 pub endSeq: I64 pub merkleRootHex: String pub signatureHex: String pub keyId: String }` — Sealed Merkle-root signature covering a contiguous batch `[startSeq..=endSeq]` in batched signing mode.
+- `pub fun ComputeMerkleRootHex(profile: dyn CryptoProfile, leafHashes: List[String]) -> String` — Computes a binary Merkle root hex digest over non-empty leaf hash hex strings via `profile.Hash`.
+- `pub struct AuditChain { /* private fields */ }` — Concurrent, `--race`-clean tamper-evident `AuditChain` implementing `AuditSink`.
+- `pub fun AuditChain.New(profile: dyn CryptoProfile, keyId: String) -> AuditChain` — Creates a new `AuditChain` signing every entry immediately with `profile` and `keyId`.
+- `pub fun AuditChain.NewBatched(profile: dyn CryptoProfile, keyId: String, batchSize: I64) -> AuditChain` — Creates a high-throughput `AuditChain` using Spec 86 §8 batched Merkle-root signing (`batchSize` default `64`).
+- `pub fun AuditChain.BatchSealCount(self) -> I64` — Returns the number of sealed Merkle batches (used in batched signing mode).
+- `pub fun AuditChain.Len(self) -> I64` — Returns the number of committed audit records.
+- `pub fun AuditChain.Get(self, seq: I64) -> Option[AuditRecord]` — Returns a read-only copy of the record at 1-based sequence `seq`.
+- `pub fun AuditChain.TamperDetailForTest(self, seq: I64, forgedDetail: String) -> Bool` — Test/verification helper simulating a 1-byte storage tamper on record `seq` (1-based).
+- `pub fun AuditChain.Append(self, ev: AuditEvent) -> Result[AuditReceipt,tcore.ArborError]`
+- `pub fun AuditChain.VerifyRange(self, fromSeq: I64, toSeq: I64) -> Result[AuditVerifyReport,tcore.ArborError]`
+- `pub fun AuditChain.Flush(self) -> Result[Unit,tcore.ArborError]`
+- `pub enum AuthTrack { BrowserCookie BearerToken }` — Authentication channel track.
+- `pub fun AuthTrack.Eq(self, other: AuthTrack) -> Bool`
+- `pub fun AuthTrack.ToString(self) -> String`
+- `pub struct RefreshPair { pub accessToken: String pub refreshToken: String pub refreshHash: String pub familyId: String pub expiresAtMs: I64 }` — Access + rotated refresh token pair returned by login or `POST /api/v1/auth/refresh`.
+- `pub trait SessionTokenCodec { fun IssueAccess(self, principal: tcore.Principal, ttl: time.Duration) -> Result[String,tcore.ArborError] fun VerifyAccess(self, token: String) -> Result[tcore.Principal,tcore.ArborError] fun RotateRefresh(self, refreshHash: String, nowMs: I64) -> Result[RefreshPair,tcore.ArborError] fun RevokeFamily(self, familyId: String) -> Result[Unit,tcore.ArborError] }` — 3. SessionTokenCodec DIP trait (Spec 86 §2.2).
+- `pub struct PasswordPolicy { pub minLen: I64 pub maxLen: I64 pub requireUpper: Bool pub requireLower: Bool pub requireDigit: Bool pub requireSymbol: Bool pub argon2MemoryKiB: U32 pub argon2Iterations: U32 pub argon2Parallelism: U32 }` — Password complexity policy aligned with MLPS3 (`>= 12` chars, 4 character classes).
+- `pub fun PasswordPolicy.Mlps3Default() -> PasswordPolicy` — Returns MLPS3 production password policy (`minLen=12`, Argon2id `m=64 MiB, t=3, p=1`).
+- `pub fun PasswordPolicy.Validate(self, password: String) -> Result[Unit,tcore.ArborError]` — Validates `password` against complexity and length bounds.
+- `pub fun PasswordPolicy.Hash(self, password: String) -> Result[String,tcore.ArborError]` — Validates and hashes `password` via Argon2id (or fallback when `auth-basic` disabled).
+- `pub fun PasswordPolicy.Verify(self, password: String, storedHash: String) -> Result[Bool,tcore.ArborError]` — Verifies `password` against a stored hash string in constant time.
+- `pub struct StatelessTokenCodec { /* private fields */ }` — Stateless EdDSA/CryptoProfile-backed `SessionTokenCodec` with hashed refresh rotation and replay family revocation.
+- `pub fun Base64UrlEncode(data: Slice[U8]) -> String` — URL-safe Base64 encoding (no `=` padding) for compact stateless JWT/JWS segments.
+- `pub fun Base64UrlDecode(s: String) -> Result[List[U8],tcore.ArborError]` — URL-safe Base64 decoding (rejects invalid characters and malformed lengths).
+- `pub fun HashRefreshToken(rawToken: String) -> String` — Computes the SHA-256 hex digest of a raw refresh token for safe database storage.
+- `pub fun StatelessTokenCodec.New(profile: dyn CryptoProfile, keyId: String, issuer: String, accessTtlSec: I64, refreshTtlSec: I64) -> Result[StatelessTokenCodec,tcore.ArborError]` — Creates a `StatelessTokenCodec` using `profile` for signing/verification.
+- `pub fun StatelessTokenCodec.ClearVerifyCache(self)` — Clears the short-TTL verified-token cache (useful for key rotation or uncached benchmarking).
+- `pub fun StatelessTokenCodec.IssuePair(self, principal: tcore.Principal) -> Result[RefreshPair,tcore.ArborError]` — Issues a fresh Access + Refresh token pair and registers the hashed refresh token in a new family.
+- `pub fun StatelessTokenCodec.IssueAccess(self, principal: tcore.Principal, ttl: time.Duration) -> Result[String,tcore.ArborError]`
+- `pub fun StatelessTokenCodec.VerifyAccess(self, token: String) -> Result[tcore.Principal,tcore.ArborError]`
+- `pub fun StatelessTokenCodec.RotateRefresh(self, refreshHash: String, nowMs: I64) -> Result[RefreshPair,tcore.ArborError]`
+- `pub fun StatelessTokenCodec.RevokeFamily(self, familyId: String) -> Result[Unit,tcore.ArborError]`
+- `pub fun ExtractBearerToken(headers: Map[String,String]) -> Option[String]` — Extracts a raw `Authorization: Bearer <token>` credential (case-insensitive `Bearer` scheme).
+- `pub fun ExtractCookieValue(headers: Map[String,String], cookieName: String) -> Option[String]` — Extracts a named cookie value from the `Cookie` request header.
+- `pub fun FormatSessionCookie(name: String, value: String, maxAgeSec: I64, secure: Bool, strictSameSite: Bool) -> String` — Formats a hardened `Set-Cookie` header for browser session cookies (`HttpOnly; SameSite=Lax|Strict; Secure`).
+- `pub fun VerifyBrowserCsrf(headers: Map[String,String], csrfCookieName: String) -> Result[Unit,tcore.ArborError]` — Validates browser CSRF defenses (`Sec-Fetch-Site` + constant-time double-submit `X-CSRF-Token` == cookie).
+- `pub struct AuthResult { pub principal: tcore.Principal pub track: AuthTrack }` — Result of dual-track request authentication (`Authorization: Bearer` OR Browser `HttpOnly` Cookie + CSRF).
+- `pub fun AuthenticateDualTrack(codec: dyn SessionTokenCodec, method: String, headers: Map[String,String], sessionCookieName: String, csrfCookieName: String) -> Result[AuthResult,tcore.ArborError]` — Authenticates a request via dual-track stateless auth:
+- `pub struct TicketStore { /* private fields */ }` — Thread-safe, single-use, short-lived ticket store for WeChat/Alipay MiniProgram WS & SSE handshakes
+- `pub fun TicketStore.New(maxEntries: I64, defaultTtlMs: I64) -> Result[TicketStore,tcore.ArborError]` — Creates a bounded `TicketStore` (default TTL clamped to `<= 30,000 ms`).
+- `pub fun TicketStore.IssueAt(self, principal: tcore.Principal, purpose: String, nowMs: I64) -> Result[String,tcore.ArborError]` — Issues a random single-use ticket bound to `principal` and `purpose` (e.g. `"ws"` or `"sse"`).
+- `pub fun TicketStore.ConsumeAt(self, ticket: String, expectedPurpose: String, nowMs: I64) -> Result[tcore.Principal,tcore.ArborError]` — Atomically consumes a ticket once; rejects expired, wrong-purpose, or replayed tickets.
+- `pub struct LoginLockoutGuard { /* private fields */ }` — Thread-safe MLPS3 brute-force lockout guard enforcing dual Account + IP failure caps (default 5 fails -> 15m lock).
+- `pub fun LoginLockoutGuard.New(maxFailures: I64, lockDurationMs: I64, maxKeys: I64) -> Result[LoginLockoutGuard,tcore.ArborError]` — Creates a lockout guard (`maxFailures = 5`, `lockDurationMs = 900_000` [15 min], bounded `maxKeys`).
+- `pub fun LoginLockoutGuard.CheckAllowedAt(self, accountKey: String, clientIp: String, nowMs: I64) -> Result[Unit,tcore.ArborError]` — Checks whether either `accountKey` or `clientIp` is currently locked at `nowMs`.
+- `pub fun LoginLockoutGuard.RecordFailureAt(self, accountKey: String, clientIp: String, nowMs: I64) -> Bool` — Records an authentication failure for both `accountKey` and `clientIp`, returning `true` if lockout tripped.
+- `pub fun LoginLockoutGuard.RecordSuccess(self, accountKey: String)` — Clears failure counters for `accountKey` upon successful login.
+- `pub fun HashPasswordPhc(password: String, memoryKiB: U32, iterations: U32, parallelism: U32) -> Result[String,tcore.ArborError]` — Hashes `password` using Argon2id with explicit memory (KiB), iterations, and parallelism.
+- `pub fun VerifyPasswordPhc(password: String, phc: String) -> Result[Bool,tcore.ArborError]` — Verifies `password` against a stored PHC-formatted Argon2id hash in constant time.
+- `pub struct EnvelopeCipher { pub kid: String pub alg: String pub nonce: List[U8] pub ciphertext: List[U8] }` — Authenticated encrypted envelope with key rotation identifier (`kid`).
+- `pub trait CryptoProfile { fun ProfileName(self) -> String fun Hash(self, data: Slice[U8]) -> List[U8] fun SealEnvelope(self, keyId: String, plaintext: Slice[U8], aad: Slice[U8]) -> Result[EnvelopeCipher,tcore.ArborError] fun OpenEnvelope(self, cipher: EnvelopeCipher, aad: Slice[U8]) -> Result[List[U8],tcore.ArborError] fun Sign(self, keyId: String, msg: Slice[U8]) -> Result[List[U8],tcore.ArborError] fun Verify(self, keyId: String, msg: Slice[U8], sig: Slice[U8]) -> Result[Bool,tcore.ArborError] }` — 6. CryptoProfile DIP trait (Spec 86 §2.2).
+- `pub trait HsmSigner { fun KeyLabel(self) -> String fun SignDigest(self, keyId: String, digest: Slice[U8]) -> Result[List[U8],tcore.ArborError] fun VerifyDigest(self, keyId: String, digest: Slice[U8], sig: Slice[U8]) -> Result[Bool,tcore.ArborError] }` — Hardware Security Module signing DIP slot reserved for future L4 SDF / PKCS#11 drivers.
+- `pub trait HsmKeyWrap { fun WrapKey(self, kekId: String, dek: Slice[U8]) -> Result[List[U8],tcore.ArborError] fun UnwrapKey(self, kekId: String, wrapped: Slice[U8]) -> Result[List[U8],tcore.ArborError] }` — Hardware Security Module key-wrapping DIP slot reserved for future L4 SDF / PKCS#11 drivers.
+- `pub struct StandardProfile { /* private fields */ }` — Production `Standard` cryptographic profile:
+- `pub fun StandardProfile.New(kid: String, aesKey32: Slice[U8], edSeed32: Slice[U8]) -> Result[StandardProfile,tcore.ArborError]` — Creates a `StandardProfile` initialized with one primary key (`kid`, 32-byte AES key, 32-byte Ed25519 seed).
+- `pub fun StandardProfile.FromMasterSecret(kid: String, masterSecret: String) -> Result[StandardProfile,tcore.ArborError]` — Derives a deterministic `StandardProfile` from a master secret string (for dev/test or KDF bootstrap).
+- `pub fun StandardProfile.AddKey(self, kid: String, aesKey32: Slice[U8], edSeed32: Slice[U8], makeActive: Bool) -> Result[Unit,tcore.ArborError]` — Registers a rotated key version (`kid`) and optionally promotes it as the active key.
+- `pub fun StandardProfile.ActiveKid(self) -> String` — Returns the currently active key identifier (`kid`).
+- `pub fun StandardProfile.HashSha256(self, data: Slice[U8]) -> List[U8]` — Computes standard SHA-256 digest (32 bytes) regardless of active hash feature.
+- `pub fun StandardProfile.PublicKeyBytes(self, kid: String) -> Result[List[U8],tcore.ArborError]` — Returns the 32-byte Ed25519 public key for `kid` (or active key when `kid == ""`).
+- `pub fun StandardProfile.Close(self)` — Explicitly zeroizes all stored key material and marks the profile closed (idempotent).
+- `pub fun StandardProfile.ProfileName(self) -> String`
+- `pub fun StandardProfile.Hash(self, data: Slice[U8]) -> List[U8]`
+- `pub fun StandardProfile.SealEnvelope(self, keyId: String, plaintext: Slice[U8], aad: Slice[U8]) -> Result[EnvelopeCipher,tcore.ArborError]`
+- `pub fun StandardProfile.OpenEnvelope(self, cipher: EnvelopeCipher, aad: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun StandardProfile.Sign(self, keyId: String, msg: Slice[U8]) -> Result[List[U8],tcore.ArborError]`
+- `pub fun StandardProfile.Verify(self, keyId: String, msg: Slice[U8], sig: Slice[U8]) -> Result[Bool,tcore.ArborError]`
+- `pub fun FastHash32(data: Slice[U8]) -> List[U8]` — Computes a 32-byte BLAKE3 digest (accelerated default under `starter` / `audit`).
+- `pub fun FastHashAlgName() -> String` — Returns the canonical hash algorithm identifier for the active feature set.
+- `pub const ROLE_SYSADMIN: String` — Canonical MLPS3 Three-Officer roles (GB/T 22239-2019).
+- `pub const ROLE_SECADMIN: String` — Canonical MLPS3 Three-Officer roles (GB/T 22239-2019).
+- `pub const ROLE_AUDITOR: String` — Canonical MLPS3 Three-Officer roles (GB/T 22239-2019).
+- `pub struct PolicyDecision { pub allowed: Bool pub reason: String }` — Outcome of an authorization check.
+- `pub fun PolicyDecision.Allow() -> PolicyDecision`
+- `pub fun PolicyDecision.Deny(reason: String) -> PolicyDecision`
+- `pub fun AssertThreeOfficerSeparation(roles: List[String]) -> Result[Unit,tcore.ArborError]` — Validates that a role set NEVER combines any two of the MLPS3 Three-Officer roles
+- `pub fun AuthorizeThreeOfficerAction(actor: tcore.Principal, domain: String) -> Result[Unit,tcore.ArborError]` — Validates that `actor` satisfies Three-Officer duty boundaries for a sensitive administrative action:
+- `pub struct PolicyEngine { /* private fields */ }` — Thread-safe default-deny RBAC/ABAC policy engine.
+- `pub fun PolicyEngine.New(enforceThreeOfficer: Bool) -> PolicyEngine` — Creates a default-deny `PolicyEngine` (with Three-Officer separation enforcement enabled by default).
+- `pub fun PolicyEngine.Grant(self, role: String, resource: String, action: String, requireMfa: Bool)` — Explicitly grants `role` permission to perform `action` on `resource`.
+- `pub fun PolicyEngine.Authorize(self, ctx: dyn tcore.RequestContext, resource: String, action: String) -> Result[Unit,tcore.ArborError]` — Evaluates authorization with strict default-deny semantics.
+- `pub fun RequireTenantId(ctx: dyn tcore.RequestContext) -> Result[String,tcore.ArborError]` — Extracts and enforces a non-empty tenant ID from `ctx` (`@TenantScoped` root IDOR guard).
+- `pub fun AssertRecordTenant(ctx: dyn tcore.RequestContext, recordTenantId: String) -> Result[Unit,tcore.ArborError]` — Verifies that a loaded record's `recordTenantId` matches `ctx.TenantId()`, preventing cross-tenant IDOR.
+- `pub fun TenantScopeCond(ctx: dyn tcore.RequestContext, columnName: String) -> Result[sql_builder.Cond,tcore.ArborError]` — Builds a parameterized `sql_builder.Cond` binding `tenant_id = $N` for `@TenantScoped` queries.
+- `pub fun SoftDeleteCond(columnName: String) -> sql_builder.Cond` — Builds a parameterized `sql_builder.Cond` filtering active non-deleted rows (`deleted_at = 0`)
+- `pub fun TenantActiveCond(ctx: dyn tcore.RequestContext) -> Result[sql_builder.Cond,tcore.ArborError]` — Combines `@TenantScoped` and `@SoftDelete` predicates into a single `AND` condition.
+
+## Module `arbor.web` [Requires: `HAS_FS`]
+Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, HTTP/WS routes,
+- `pub struct Controller { pub prefix: String pub moduleName: String }` — Marks a `struct` (or standalone handler) with a shared URL `prefix` and OpenAPI `moduleName`.
+- `pub struct Get { pub path: String }` — Declares an HTTP `GET` route at `path` (joined with enclosing `@Controller.prefix`).
+- `pub struct Post { pub path: String }` — Declares an HTTP `POST` route at `path` (joined with enclosing `@Controller.prefix`).
+- `pub struct Put { pub path: String }` — Declares an HTTP `PUT` route at `path` (joined with enclosing `@Controller.prefix`).
+- `pub struct Patch { pub path: String }` — Declares an HTTP `PATCH` route at `path` (joined with enclosing `@Controller.prefix`).
+- `pub struct Delete { pub path: String }` — Declares an HTTP `DELETE` route at `path` (joined with enclosing `@Controller.prefix`).
+- `pub struct Ws { pub path: String pub subprotocol: String }` — Declares a single-port RFC 6455 WebSocket endpoint upgraded on the same `smart-http` port.
+- `pub struct Public { pub reason: String }` — Explicitly marks an HTTP/WS/MCP handler as public with a mandatory non-empty `reason` (`ARBOR001`).
+- `pub struct Policy { pub name: String }` — Explicitly binds an HTTP/WS/MCP handler to a `PolicyEngine` policy (e.g. `"orders:create"`, `ARBOR001`).
+- `pub struct McpTool { pub name: String pub description: String pub inputSchema: String }` — Exposes a function or controller method as a governed MCP JSON-RPC 2.0 tool.
+- `pub struct Audit { pub action: String }` — Records tamper-evident `AuditChain` events automatically for invocations of this handler.
+- `pub struct Summary { pub text: String }` — Attaches a human-readable OpenAPI 3.1 / `/_docs` summary to an annotated handler.
+- `pub struct SchemaFieldSpec { pub name: String pub fieldType: String pub format: String pub required: Bool pub description: String pub example: String }` — Typed field descriptor for an OpenAPI 3.1 `components.schemas` object property.
+- `pub struct ApiSchemaSpec { pub name: String pub description: String pub fields: List[SchemaFieldSpec] }` — Named DTO / payload schema registered into OpenAPI 3.1 `components.schemas` (`*Req`, `*Query`, `*Resp`).
+- `pub struct ErrorCodeSpec { pub code: String pub httpStatus: I64 pub title: String pub description: String }` — Standardized API error code descriptor surfaced in OpenAPI & `/_docs` alongside RFC 9457 `ProblemDetail`.
+- `pub struct ApiDocsConfig { pub enabledInProd: Bool pub requireAdminInProd: Bool pub adminRoles: List[String] pub title: String pub openApiPath: String }` — Security and presentation settings for `/_docs`.
+- `pub fun DefaultErrorCodes() -> List[ErrorCodeSpec]` — Returns the default RFC 9457 error code catalog shared across all `arbor` APIs.
+- `pub fun RenderApiDocsHtml(appName: String, version: String, routes: List[RouteMeta], schemas: List[ApiSchemaSpec], errorCodes: List[ErrorCodeSpec], openApiJson: String, cspNonce: String) -> String` — Renders a zero-CDN, pure-Lin interactive `/_docs` HTML5 page with module grouping, HTTP method badges,
+- `pub struct ArborGenOptions { pub outFile: String pub arborImport: String pub mcpImport: String pub includeMcp: Bool }` — Configuration for `ArborGen.GenerateFromSnapshot` and `ArborGen.Run`.
+- `pub fun ArborGenOptions.Default() -> ArborGenOptions` — Returns default generator options emitting `arbor_routes.gen.lin`.
+- `pub struct ArborGen {}` — Compile-time zero-reflection Source Generator facade for `arbor` (`std.gen`).
+- `pub fun ArborGen.Run(opts: ArborGenOptions) -> I64` — Reads compiler-supplied `std.gen` environment variables, runs `GenerateFromSnapshot`,
+- `pub fun ArborGen.GenerateFromSnapshot(snap: gen.Snapshot, opts: ArborGenOptions) -> gen.Output` — Scans `snap` for `@Controller`, `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`, `@Ws`, `@McpTool`,
+- `pub struct EmbeddedMountOptions { pub stripPrefix: String pub spaFallback: Bool pub cacheControl: String pub indexCacheControl: String }` — Options controlling how an `@Embed` static/SPA bundle is mounted on `ArborApp`.
+- `pub fun EmbeddedMountOptions.Default() -> EmbeddedMountOptions` — Returns production-safe defaults (`spaFallback: false`, `max-age=3600`, `index.html: no-cache`).
+- `pub fun EmbeddedMountOptions.Spa(stripPrefix: String) -> EmbeddedMountOptions` — Returns SPA defaults (`spaFallback: true`, immutable-friendly assets, `index.html: no-cache`).
+- `pub struct EmbeddedBundle { /* private fields */ }` — Immutable in-memory static/SPA asset bundle built from Lin `@Embed` `core.embed.Fs` or explicit entries.
+- `pub fun EmbeddedBundle.New() -> EmbeddedBundle` — Creates an empty `EmbeddedBundle` (populate via `Add` or `AddBytes`).
+- `pub fun EmbeddedBundle.FromEmbedFs(fs: embed.Fs, stripPrefix: String) -> EmbeddedBundle` — Builds an `EmbeddedBundle` directly from a compile-time `@Embed("...") const ASSETS: embed.Fs`,
+- `pub fun EmbeddedBundle.Add(self, relPath: String, content: String, contentType: String)` — Adds a UTF-8 text asset at relative path `relPath` (`contentType == ""` auto-detects MIME).
+- `pub fun EmbeddedBundle.AddBytes(self, relPath: String, data: Slice[U8], contentType: String)` — Adds a raw byte asset at relative path `relPath` (`contentType == ""` auto-detects MIME).
+- `pub fun EmbeddedBundle.Len(self) -> I64` — Returns the number of embedded assets in this bundle.
+- `pub fun EmbeddedBundle.Has(self, relPath: String) -> Bool` — Returns `true` if the bundle contains an asset at relative path `relPath`.
+- `pub fun EmbeddedBundle.ServeAsset(self, requestSubPath: String, ifNoneMatch: String, isHead: Bool, opts: EmbeddedMountOptions, prodMode: Bool) -> Result[ArborResponse,tcore.ArborError]` — Serves an asset from this bundle with traversal guards, `ETag` / `If-None-Match` (`304`),
+- `pub fun ComputeAssetEtag(data: Slice[U8]) -> String` — Computes a deterministic strong HTTP `ETag` (`"<16-hex-sha256>"`) over raw asset bytes.
+- `pub fun IfNoneMatchMatches(ifNoneMatch: String, currentEtag: String) -> Bool` — Returns `true` if an `If-None-Match` header matches `currentEtag` (handles `*`, weak `W/` tags, and lists).
+- `pub fun NormalizeEmbeddedAssetPath(rawSubPath: String) -> Result[String,tcore.ArborError]` — Validates and normalizes an embedded asset subpath (rejecting `..`, encoded `%2e`/`%2f`/`%5c`,
+- `pub fun ArborResponse.EmbeddedAsset(data: Slice[U8], assetPath: String, ifNoneMatch: String, cacheControl: String) -> Result[ArborResponse,tcore.ArborError]` — Constructs a zero-I/O in-memory response for an `@Embed` asset with deterministic `ETag`,
+- `pub enum HotReloadMode { Dev ProdSigned }` — Operating security mode for `HotReloadManager`.
+- `pub fun HotReloadMode.Eq(self, other: HotReloadMode) -> Bool`
+- `pub fun HotReloadMode.ToString(self) -> String`
+- `pub struct HotReloadConfig { pub mode: HotReloadMode pub trustedPublicKey: Option[Array[U8,32]] pub requireMonotonic: Bool }` — Configuration for `HotReloadManager`.
+- `pub fun HotReloadConfig.ProdSigned(publicKey: Array[U8,32]) -> HotReloadConfig` — Builds a fail-closed production configuration requiring valid Ed25519 signatures and monotonic `patchId`.
+- `pub fun HotReloadConfig.Dev() -> HotReloadConfig` — Builds a local development configuration permitting unsigned `PollDevWatch` reloads.
+- `pub struct HotReloadReport { pub patchId: U64 pub patchedFuncs: I64 pub addedFuncs: I64 pub addedGlobals: I64 pub registeredTypes: I64 }` — Result summary emitted when a `.lbc` hot-update patch is applied.
+- `pub struct HotReloadStatus { pub supported: Bool pub mode: HotReloadMode pub requireSignature: Bool pub activePatchId: U64 pub totalApplied: I64 pub totalRejected: I64 pub totalReverts: I64 pub lastError: String }` — Read-only operational telemetry snapshot returned by `HotReloadManager.Status()` and `GET /_admin/hot`.
+- `pub fun HotReloadStatus.ToJson(self) -> String` — Serializes this status snapshot as deterministic JSON.
+- `pub struct HotReloadManager { /* private fields */ }` — Governed `std.hot` live-reload manager with Ed25519 signature enforcement, `AuditSink`
+- `pub fun HotReloadManager.New(cfg: HotReloadConfig, audit: Option[dyn tsec.AuditSink]) -> Result[HotReloadManager,tcore.ArborError]` — Creates a validated `HotReloadManager` (fail-closed if `ProdSigned` lacks `trustedPublicKey`).
+- `pub fun HotReloadManager.ActivePatchId(self) -> U64` — Returns the currently active `.lbc` patch ID (`0` when running pure AOT baseline).
+- `pub fun HotReloadManager.Status(self) -> HotReloadStatus` — Returns current operational telemetry for `/_admin/hot`.
+- `pub fun HotReloadManager.ApplyPatchBytes(self, ctx: dyn tcore.RequestContext, data: Slice[U8], signatureOpt: Option[Array[U8,64]]) -> Result[HotReloadReport,tcore.ArborError]` — Validates and applies a `.lbc` patch byte slice.
+- `pub fun HotReloadManager.ApplyPatchFileSigned(self, ctx: dyn tcore.RequestContext, patchPath: String, sigPath: String) -> Result[HotReloadReport,tcore.ArborError]` — Loads a `.lbc` patch file and detached 64-byte Ed25519 `.sig` file from disk (`std.hot.LoadPatchFileSigned`).
+- `pub fun HotReloadManager.PollDevWatch(self, ctx: dyn tcore.RequestContext, patchPath: String) -> Result[Option[HotReloadReport],tcore.ArborError]` — Polls a local `.lbc` file once in `Dev` mode via `std.hot.PollWatchFileWith`.
+- `pub fun HotReloadManager.RevertAll(self, ctx: dyn tcore.RequestContext) -> U64` — Atomically reverts all active hot-update patches back to AOT baseline (`std.hot.RevertAll`)
+- `pub fun HotReloadManager.RegisterAdminRoutes(self, app: ArborApp, policyName: String) -> Result[Unit,tcore.ArborError]` — Registers guarded `GET /_admin/hot` (status) and `POST /_admin/hot/revert` (atomic rollback)
+- `pub struct RouteMeta { pub method: String pub path: String pub moduleName: String pub handlerName: String pub policyName: String pub summary: String pub isPublic: Bool pub publicReason: String pub idempotent: Bool pub requestSchema: String pub responseSchema: String pub errorCodes: List[String] pub authScopes: List[String] pub deprecated: Bool pub exampleRequestJson: String pub exampleResponseJson: String }` — Explicit route metadata feeding OpenAPI 3.1, `/_docs`, `arbor introspect --json`, and `ARBOR001` policy guardrails.
+- `pub struct CursorPage[T] { pub items: List[T] pub nextCursor: Option[String] pub hasMore: Bool pub limit: I64 }` — Cursor-based pagination envelope (preferred over `OFFSET` for mobile feeds and large tables).
+- `pub fun ClampCursorLimit(requested: I64, defaultLimit: I64, maxLimit: I64) -> I64` — Normalizes pagination limit into `[1, maxLimit]` (default `20`, cap `100`).
+- `pub fun EncodeCursor(sortKey: String, id: String) -> String` — Encodes an opaque cursor from `(sortKey, id)` using Base64URL.
+- `pub fun DecodeCursor(cursor: String) -> Result[AnonPos(String,String),tcore.ArborError]` — Decodes a cursor produced by `EncodeCursor` into `(sortKey, id)`.
+- `pub enum LifecycleState { Starting Ready Draining Stopped }` — Application lifecycle state governing `/readyz` and graceful shutdown drain.
+- `pub fun LifecycleState.Eq(self, other: LifecycleState) -> Bool`
+- `pub fun LifecycleState.ToString(self) -> String`
+- `pub struct ArborRequest { pub method: String pub path: String pub headers: Map[String,String] pub query: Map[String,String] pub body: String pub peerIp: String pub actor: Option[tcore.Principal] pub tenantId: String }` — Sans-IO HTTP request envelope powering Server, Desktop loopback, Mobile bridges, and Browser WASM/Extension `Dispatch`.
+- `pub type ArborHandler = Func(dyn tcore.RequestContext,String)->Result[ArborResponse,tcore.ArborError]` — Handler signature for explicit `ArborApp` routes.
+- `pub type ArborMiddleware = Func(ArborHandler)->ArborHandler` — Middleware signature wrapping a `ArborHandler` (outermost first).
+- `pub fun ComposeArborMiddlewares(finalHandler: ArborHandler, middlewares: List[ArborMiddleware]) -> ArborHandler` — Composes `middlewares` (outermost first) around `finalHandler`.
+- `pub trait InstallRouteHandler { fun DispatchInstall(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> ArborResponse fun IsInstalled(self) -> Bool fun LockStatusLabel(self) -> String }` — DIP interface decouples `ArborApp` (`arbor.web`) from concrete `/_install` wizard implementations (`arbor.install`).
+- `pub fun RouteParamContext.TraceId(self) -> String`
+- `pub fun RouteParamContext.TenantId(self) -> String`
+- `pub fun RouteParamContext.ClientIp(self) -> String`
+- `pub fun RouteParamContext.Actor(self) -> Option[tcore.Principal]`
+- `pub fun RouteParamContext.RemainingBudget(self) -> time.Duration`
+- `pub fun RouteParamContext.IsCanceled(self) -> Bool`
+- `pub fun RouteParamContext.Header(self, name: String) -> Option[String]`
+- `pub fun RouteParamContext.ClientMeta(self) -> tcore.ClientMeta`
+- `pub fun RouteParamContext.Param(self, name: String) -> Option[String]`
+- `pub fun RouteParamContext.Query(self, name: String) -> Option[String]`
+- `pub fun RouteParamContext.QueryOr(self, name: String, fallback: String) -> String`
+- `pub struct ArborApp { /* private fields */ }` — Explicit, zero-magic `arbor` application container.
+- `pub fun FormatSseFrame(eventName: String, id: String, data: String, retryMs: I64) -> Result[String,tcore.ArborError]` — Formats an SSE event safely via `grove.web.FormatSseEvent` (blocks CR/LF injection).
+- `pub fun SseHeartbeatFrame() -> String` — Returns the canonical 15-second SSE keep-alive heartbeat comment line.
+- `pub fun RenderDevToolbar(traceId: String, routePath: String, queryCount: I64, envName: String) -> String` — Renders the development diagnostic toolbar injected into HTML pages during dev/test builds.
+- `pub fun ArborApp.Default() -> Result[ArborApp,tcore.ArborError]` — Creates a new `ArborApp` with secure development defaults (`ArborConfig.Default()`).
+- `pub fun ArborApp.New(cfg: tcore.ArborConfig) -> Result[ArborApp,tcore.ArborError]` — Creates a new `ArborApp` with built-in Prometheus metrics registry and `Starting` lifecycle state.
+- `pub fun ArborApp.MountInstallWizard(self, wizard: dyn InstallRouteHandler)` — Mounts a 5-layer hardened `/_install` wizard (`arbor.install.InstallWizard`) on this `ArborApp`.
+- `pub fun ArborApp.IsInstalled(self) -> Bool` — Returns `true` if a mounted `InstallWizard` is locked/installed (or `true` when no wizard is mounted).
+- `pub fun ArborApp.InstallLockStatusSummary(self) -> String` — Returns the `install.lock` status label (`"locked"`, `"unlocked"`, `"tampered"`, or `"disabled"`).
+- `pub fun ArborApp.ConfigureApiDocs(self, docsCfg: ApiDocsConfig)` — Configures interactive `/_docs` visibility and production admin-auth guardrails.
+- `pub fun ArborApp.RegisterSchema(self, schema: ApiSchemaSpec) -> Result[Unit,tcore.ArborError]` — Registers a named DTO/payload schema into OpenAPI 3.1 `components.schemas` and `/_docs`.
+- `pub fun ArborApp.RegisterErrorCode(self, spec: ErrorCodeSpec) -> Result[Unit,tcore.ArborError]` — Registers or overrides an API error code in the OpenAPI & `/_docs` RFC 9457 error catalog.
+- `pub fun ArborApp.Schemas(self) -> List[ApiSchemaSpec]` — Returns a snapshot copy of all registered OpenAPI schemas.
+- `pub fun ArborApp.ErrorCodes(self) -> List[ErrorCodeSpec]` — Returns a snapshot copy of all registered API error code descriptors.
+- `pub fun ArborApp.MarkReady(self)` — Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`).
+- `pub fun ArborApp.BeginShutdown(self) -> I64` — Transitions lifecycle state to `Draining` (`/readyz` immediately flips to `503 Service Unavailable`).
+- `pub fun ArborApp.MarkStopped(self)` — Marks lifecycle state `Stopped` once all in-flight work has drained.
+- `pub fun ArborApp.Lifecycle(self) -> LifecycleState` — Returns the current lifecycle state (lock-free atomic load).
+- `pub fun ArborApp.InFlightCount(self) -> I64` — Returns the current number of active in-flight requests (lock-free atomic load).
+- `pub fun ArborApp.Use(self, mw: ArborMiddleware)` — Appends an explicit global cross-cutting middleware executed in onion order (outermost first)
+- `pub fun ArborApp.ConfigureGovernance(self, policy: Option[tsec.PolicyEngine], audit: Option[dyn tsec.AuditSink])` — Attaches optional `PolicyEngine` and tamper-evident `AuditSink` governance used by
+- `pub fun ArborApp.GovernancePolicy(self) -> Option[tsec.PolicyEngine]` — Returns the configured `PolicyEngine`, if attached via `ConfigureGovernance`.
+- `pub fun ArborApp.GovernanceAudit(self) -> Option[dyn tsec.AuditSink]` — Returns the configured `AuditSink`, if attached via `ConfigureGovernance`.
+- `pub fun ArborApp.RegisterEmbeddedDir(self, urlPrefix: String, fs: embed.Fs, opts: EmbeddedMountOptions) -> Result[Unit,tcore.ArborError]` — Mounts a compile-time `@Embed` `core.embed.Fs` directory bundle under `urlPrefix`
+- `pub fun ArborApp.RegisterEmbeddedBundle(self, urlPrefix: String, bundle: EmbeddedBundle, opts: EmbeddedMountOptions) -> Result[Unit,tcore.ArborError]` — Mounts an in-memory `EmbeddedBundle` under `urlPrefix` (e.g. `"/ui"`).
+- `pub fun ArborApp.Ws(self, path: String, authMode: EndpointAuthMode, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port RFC 6455 WebSocket endpoint with explicit fail-closed `EndpointAuthMode` (`ARBOR001`).
+- `pub fun ArborApp.WsPublic(self, path: String, publicReason: String, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public single-port WebSocket endpoint with mandatory audit `publicReason` (`ARBOR001`).
+- `pub fun ArborApp.WsWithOptions(self, path: String, authMode: EndpointAuthMode, opts: WsRouteOptions, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port WebSocket endpoint with custom subprotocol, Origin allowlist, and frame cap (`ARBOR001`).
+- `pub fun ArborApp.WsRoutes(self) -> List[WsRouteMeta]` — Returns a snapshot of all registered WebSocket endpoint metadata.
+- `pub fun ArborApp.RegisterRoute(self, meta: RouteMeta, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route and enforces `ARBOR001` (no unprotected state-changing route)
+- `pub fun ArborApp.RegisterStaticDir(self, urlPrefix: String, rootDir: String, cacheControl: String) -> Result[Unit,tcore.ArborError]` — Mounts a zero-copy static file directory under `urlPrefix` (e.g. `"/assets"` -> `"./public/assets"`).
+- `pub fun ArborApp.Routes(self) -> List[RouteMeta]` — Returns a snapshot of all explicitly registered route metadata.
+- `pub fun ArborApp.OpenApiJson(self) -> Result[String,tcore.ArborError]` — Renders deterministic OpenAPI 3.1.0 JSON for all registered routes, schemas, and RFC 9457 errors.
+- `pub fun ArborApp.MetricsText(self) -> String` — Renders Prometheus text exposition metrics (`/metrics`).
+- `pub fun ArborApp.IntrospectJson(self) -> String` — Renders deterministic `arbor introspect --json` architecture graph for AI agents.
+- `pub fun ArborApp.Config(self) -> tcore.ArborConfig` — Returns a copy of this application's `ArborConfig`.
+- `pub fun ArborApp.RegisterRouteWithMiddlewares(self, meta: RouteMeta, middlewares: List[ArborMiddleware], handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route wrapped with `middlewares` (outermost first), enforcing `ARBOR001`.
+- `pub fun ArborApp.TryFastProbe(self, method: String, path: String) -> Option[ArborResponse]` — Fast-path operational probe bypass for `GET /healthz` and `GET /readyz`.
+- `pub fun ArborApp.DispatchRequest(self, req: ArborRequest) -> ArborResponse` — Dispatches a 100% Sans-IO `ArborRequest` without requiring OS sockets or thread-local state.
+- `pub fun ArborApp.DispatchJson(self, reqJson: String) -> String` — 100% Sans-IO JSON-marshalled dispatch entry (`DispatchJson(reqJson) -> respJson`)
+- `pub fun ArborApp.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, rawPath: String, body: String) -> ArborResponse` — Dispatches an HTTP request across built-in operational endpoints (`/_install`, `/_docs`, `/healthz`,
+- `pub fun BuildOpenApiJson(appName: String, version: String, routes: List[RouteMeta]) -> Result[String,tcore.ArborError]` — Builds a validated OpenAPI 3.1.0 JSON specification from registered `ArborApp` routes.
+- `pub fun BuildOpenApiJsonFull(appName: String, version: String, routes: List[RouteMeta], schemas: List[ApiSchemaSpec], errorCodes: List[ErrorCodeSpec]) -> Result[String,tcore.ArborError]` — Builds a full OpenAPI 3.1.0 JSON specification including `components.schemas` (`*Req`/`*Query`/`*Resp` + RFC 9457 `ProblemDetail`),
+- `pub fun ArborApp.MountMcp(self, path: String, mcpServer: mcp.McpServer, authMode: EndpointAuthMode) -> Result[Unit,tcore.ArborError]` — Mounts `mcpServer` at `path` (e.g. `"/mcp"`) on the SAME `ArborApp` port with fail-closed
+- `pub fun ArborApp.MountMcpPublic(self, path: String, mcpServer: mcp.McpServer, publicReason: String) -> Result[Unit,tcore.ArborError]` — Mounts an explicitly public `mcpServer` at `path` with mandatory audit `publicReason` (`ARBOR001`).
+- `pub fun ArborApp.MountMcpWithOptions(self, path: String, mcpServer: mcp.McpServer, authMode: EndpointAuthMode, allowedOrigins: List[String]) -> Result[Unit,tcore.ArborError]` — Mounts `mcpServer` at `path` with explicit extra `allowedOrigins` (loopback origins are always permitted).
+- `pub struct CorsConfig { pub allowedOrigins: List[String] pub allowedMethods: String pub allowedHeaders: String pub exposeHeaders: String pub allowCredentials: Bool pub maxAgeSec: I64 }` — Configuration for `CorsMiddleware`.
+- `pub fun CorsConfig.Default() -> CorsConfig` — Returns secure default CORS settings (deny-by-default empty origin allowlist, `allowCredentials = false`).
+- `pub fun RequestTimingMiddleware() -> ArborMiddleware` — Stamps `X-Response-Time-Ms` (monotonic duration) and `X-Trace-Id` onto every response.
+- `pub fun CorsMiddleware(cfg: CorsConfig) -> ArborMiddleware` — Applies explicit CORS headers for origins matching `cfg.allowedOrigins` (`Vary: Origin`).
+- `pub fun AccessLogMiddleware(logger: tcore.ArborLogger, methodLabel: String, pathLabel: String) -> ArborMiddleware` — Emits one structured, automatically redacted NDJSON `AccessLogEntry` per request on `logger`'s `access` channel.
+- `pub struct FileResponseSpec { pub path: String pub offset: I64 pub count: I64 }` — Descriptor for a zero-copy file-backed HTTP response.
+- `pub struct ArborResponse { pub status: I64 pub contentType: String pub headers: Map[String,String] pub body: String pub sendFile: Option[FileResponseSpec] }` — Structured HTTP response produced by built-in `ArborApp` endpoints, handlers, and dispatchers.
+- `pub fun ArborResponse.Json(status: I64, body: String) -> ArborResponse` — Constructs a JSON response with `DefaultSecurityHeaders("", false)`.
+- `pub fun ArborResponse.Text(status: I64, body: String) -> ArborResponse` — Constructs a UTF-8 plain-text response with `DefaultSecurityHeaders("", false)`.
+- `pub fun ArborResponse.Html(status: I64, body: String, cspNonce: String, prodMode: Bool) -> ArborResponse` — Constructs an HTML response with strict CSP nonce security headers.
+- `pub fun ArborResponse.NoContent() -> ArborResponse` — Constructs a `204 No Content` response with default security headers.
+- `pub fun ArborResponse.File(path: String, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Constructs a `200 OK` zero-copy file response for `path` with full `DefaultSecurityHeaders`.
+- `pub fun ArborResponse.FileRange(status: I64, path: String, offset: I64, count: I64, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Constructs a zero-copy file range response (`count < 0` streams from `offset` to EOF)
+- `pub fun ArborResponse.StaticFile(rootDir: String, requestSubPath: String, contentType: String) -> Result[ArborResponse,tcore.ArborError]` — Safely resolves `requestSubPath` inside `rootDir` (blocking traversal, encoded `..`,
+- `pub fun ArborResponse.IsSendFile(self) -> Bool` — Returns `true` if this response carries a zero-copy `FileResponseSpec`.
+- `pub fun ArborResponse.WithHeader(self, name: String, value: String) -> ArborResponse` — Sets an additional response header (ignoring values containing CR/LF/NUL injection bytes).
+- `pub fun ArborResponse.WithCacheControl(self, directive: String) -> ArborResponse` — Sets a safe `Cache-Control` response header.
+- `pub fun ArborResponse.WithAttachmentFilename(self, filename: String) -> ArborResponse` — Marks this response as an attachment download with RFC 5987 safe filename sanitization.
+- `pub fun ArborResponse.ToJson(self) -> String` — Serializes this `ArborResponse` to deterministic JSON for `DispatchJson` / Sans-IO host bridges.
+- `pub fun ValidateSendFilePath(rawPath: String) -> Result[String,tcore.ArborError]` — Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`
+- `pub fun ResolveSafeStaticPath(rootDir: String, requestSubPath: String) -> Result[String,tcore.ArborError]` — Resolves an untrusted static URL sub-path safely beneath `rootDir`.
+- `pub fun GuessMimeFromPath(path: String) -> String` — Infers a safe HTTP `Content-Type` from `path`'s extension (defaults to `application/octet-stream`).
+- `pub struct RouteGroup { /* private fields */ }` — Scoped route prefix & middleware builder created via `app.Group(prefix, moduleName)`.
+- `pub fun ArborApp.Group(self, prefix: String, moduleName: String) -> RouteGroup` — Creates a scoped `RouteGroup` sharing `prefix` and OpenAPI `moduleName`.
+- `pub fun ArborApp.GetPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `GET` route with explicit `publicReason` (`ARBOR001` enforced).
+- `pub fun ArborApp.PostPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `POST` route with explicit `publicReason` (`ARBOR001` enforced).
+- `pub fun ArborApp.Get(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `GET` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun ArborApp.Post(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `POST` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun ArborApp.Put(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PUT` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun ArborApp.Patch(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PATCH` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun ArborApp.Delete(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `DELETE` route (`ARBOR001` requires non-empty `policyName`).
+- `pub fun RouteGroup.Use(self, mw: ArborMiddleware) -> RouteGroup` — Appends a middleware executed on every route registered through this group (outermost first).
+- `pub fun RouteGroup.Group(self, subPrefix: String, subModule: String) -> RouteGroup` — Creates a nested sub-group inheriting this group's prefix and middlewares.
+- `pub fun RouteGroup.GetPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `GET` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.PostPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `POST` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Get(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `GET` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Post(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `POST` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Put(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PUT` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Patch(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `PATCH` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Delete(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `DELETE` route under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.Ws(self, subPath: String, authMode: EndpointAuthMode, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port RFC 6455 WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
+- `pub fun RouteGroup.WsPublic(self, subPath: String, publicReason: String, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public single-port WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
+- `pub enum SdkAdapterKind { Fetch Uni Taro }` — Target HTTP transport adapter for `arbor sdk gen --lang ts --adapter <fetch|uni|taro>`.
+- `pub fun SdkAdapterKind.Eq(self, other: SdkAdapterKind) -> Bool`
+- `pub fun SdkAdapterKind.ToString(self) -> String`
+- `pub struct TsFieldSpec { pub name: String pub tsType: String pub optional: Bool }` — TypeScript DTO field declaration.
+- `pub struct TsDtoSpec { pub name: String pub fields: List[TsFieldSpec] }` — TypeScript DTO interface specification.
+- `pub struct TsEndpointSpec { pub methodName: String pub httpMethod: String pub path: String pub requestType: String pub responseType: String pub idempotent: Bool }` — TypeScript RPC endpoint specification derived from `RouteMeta`.
+- `pub fun GenerateTsTypes(dtos: List[TsDtoSpec]) -> String` — Generates zero-dependency `types.ts` containing RFC 9457 `ProblemDetail`, `CursorPage<T>`,
+- `pub fun GenerateTsClient(endpoints: List[TsEndpointSpec]) -> String` — Generates zero-dependency `client.ts` with pluggable `HttpAdapter`, auto-401 refresh rotation,
+- `pub fun GenerateAdapter(kind: SdkAdapterKind) -> String` — Generates a ~20-line zero-dependency `HttpAdapter` implementation for `fetch`, `uni.request`, or `Taro.request`.
+- `pub fun ArborApp.Serve(self, port: U16) -> Result[Unit,tcore.ArborError]` — Marks the app ready, binds `cfg.host:port` on `SmartHttpAdapter` (`ka=0`, zero-copy `SendFile`,
+- `pub fun ArborApp.ServeOn(self, host: String, port: U16) -> Result[Unit,tcore.ArborError]` — Marks the app ready, binds `host:port` on `SmartHttpAdapter`, and serves until `SIGINT`/`SIGTERM`.
+- `pub fun DrainArborApp(app: ArborApp, drainTimeout: time.Duration) -> I64` — Transitions `app` into `Draining` (`/readyz` immediately flips to `503 Service Unavailable`),
+- `pub struct ShutdownHook { /* private fields */ }` — Active `SIGINT`/`SIGTERM` graceful-shutdown watcher handle.
+- `pub fun ShutdownHook.WasTriggered(self) -> Bool` — Returns `true` if `SIGINT` or `SIGTERM` triggered graceful shutdown.
+- `pub fun ShutdownHook.Close(var self)` — Unsubscribes from OS signals and stops the background watcher task (idempotent).
+- `pub fun SpawnShutdownSignalWatcher(app: ArborApp, drainTimeout: time.Duration, onShutdown: Func()->Unit) -> Result[ShutdownHook,tcore.ArborError]` [HAS_PROCESS] — Subscribes to native `SIGINT`/`SIGTERM` via pure-Lin `std.os.ShutdownSignal()`.
+- `pub type SmartHttpServerCustomizer = Func(smart_http.SmartHttpServer)->smart_http.SmartHttpServer` [HAS_NET] — Customizer callback invoked when constructing the underlying `smart_http.SmartHttpServer`
+- `pub struct SmartHttpTlsHookConfig { pub certPem: String pub keyPem: String pub requireClientAuth: Bool pub clientCaPems: List[String] pub enablePostQuantum: Bool pub alpnProtocols: List[String] }` — TLS 1.3 / mTLS / PQC-hybrid transport hook metadata attached to `SmartHttpAdapter`.
+- `pub fun SmartHttpTlsHookConfig.Validate(self) -> Result[Unit,tcore.ArborError]` — Fail-closed validation ensuring PEM cert/key and mTLS trust anchors are configured.
+- `pub struct SmartHttpTlcpHookConfig { pub signCertDer: List[U8] pub signKey: List[U8] pub encCertDer: List[U8] pub encKey: List[U8] pub requireClientAuth: Bool pub clientCasDer: List[List[U8]] pub enforceGcmSuite: Bool }` — Optional GM/T 0024-2014 SM2 TLCP 1.1 dual-certificate transport hook metadata attached to `SmartHttpAdapter`.
+- `pub fun SmartHttpTlcpHookConfig.Validate(self) -> Result[Unit,tcore.ArborError]` — Fail-closed validation enforcing distinct signing and encryption certificates/keys and 32-byte SM2 keys.
+- `pub struct SmartHttpAdapterConfig { pub httpConfig: smart_http.HttpServerConfig pub requestBudget: time.Duration pub authCodec: Option[dyn tsec.SessionTokenCodec] pub sessionCookieName: String pub csrfCookieName: String pub middlewares: List[smart_http.HttpMiddleware] }` — Configuration for `SmartHttpAdapter`.
+- `pub fun SmartHttpAdapterConfig.Default() -> SmartHttpAdapterConfig` — Returns high-performance defaults (`maxKeepAliveRequests = 0`, `noDelay = true`, 32 KiB flush threshold).
+- `pub struct SmartHttpAdapter { /* private fields */ }` — Live `smart-http` server adapter bridging `ArborApp` onto `smart_http.SmartHttpServer`
+- `pub fun SmartHttpAdapter.New(app: ArborApp, cfg: SmartHttpAdapterConfig) -> Result[SmartHttpAdapter,tcore.ArborError]` — Creates a `SmartHttpAdapter` for `app` with `cfg`.
+- `pub fun SmartHttpAdapter.WithServerCustomizer(self, customizer: SmartHttpServerCustomizer) -> SmartHttpAdapter` — Appends a `SmartHttpServerCustomizer` hook (e.g. TLS 1.3 `WithTls`, SM2 TLCP `WithTlcp`,
+- `pub fun SmartHttpAdapter.WithTlsHook(self, tlsHook: SmartHttpTlsHookConfig, customizer: Option[SmartHttpServerCustomizer]) -> Result[SmartHttpAdapter,tcore.ArborError]` — Registers a validated TLS 1.3 / mTLS / PQC-hybrid hook configuration alongside an optional customizer.
+- `pub fun SmartHttpAdapter.WithTlcpHook(self, tlcpHook: SmartHttpTlcpHookConfig, customizer: Option[SmartHttpServerCustomizer]) -> Result[SmartHttpAdapter,tcore.ArborError]` — Registers a validated GM/T 0024 SM2 TLCP dual-cert hook configuration alongside an optional customizer.
+- `pub fun SmartHttpAdapter.HasTlsHook(self) -> Bool` — Returns `true` if a validated TLS 1.3 hook has been attached to this adapter.
+- `pub fun SmartHttpAdapter.HasTlcpHook(self) -> Bool` — Returns `true` if a validated SM2 TLCP dual-cert hook has been attached to this adapter.
+- `pub fun SmartHttpAdapter.WithUpgradeHandler(self, cb: smart_http.UpgradeCallback) -> SmartHttpAdapter` — Installs a `SwitchableProtocol` upgrade hook on the underlying `SmartHttpServer`
+- `pub fun SmartHttpAdapter.WithHijackHandler(self, cb: smart_http.HijackCallback) -> SmartHttpAdapter` — Installs a raw `Session.Hijack()` callback on the underlying `SmartHttpServer`.
+- `pub fun SmartHttpAdapter.WithUpgradedFrameHandler(self, cb: smart_http.UpgradedFrameCallback) -> SmartHttpAdapter` — Installs an upgraded-frame handler on the underlying `SmartHttpServer`
+- `pub fun SmartHttpAdapter.WsUpgradeCount(self) -> I64` — Returns how many connections upgraded to single-port RFC 6455 WebSocket on this adapter.
+- `pub fun SmartHttpAdapter.Handler(self) -> SmartHttpArborHandler` — Returns the underlying `SmartHttpArborHandler` (implements `smart_http.HttpHandler`).
+- `pub fun SmartHttpAdapter.HttpConfig(self) -> smart_http.HttpServerConfig` — Returns the active `smart_http.HttpServerConfig` (`maxKeepAliveRequests = 0` by default).
+- `pub fun SmartHttpAdapter.FastProbeCount(self) -> I64` — Returns how many `/healthz` / `/readyz` requests ran on the zero-context fast path.
+- `pub fun SmartHttpAdapter.AuthDispatchCount(self) -> I64` — Returns how many requests ran through `ArborRequestContext` and optional dual-track auth.
+- `pub fun SmartHttpAdapter.SendFileCount(self) -> I64` — Returns how many file responses streamed through zero-copy `smart-http` `SendFile`.
+- `pub fun SmartHttpAdapter.BuildServer(self) -> smart_http.SmartHttpServer` — Builds a configured `smart_http.SmartHttpServer` (applying middleware chain and all TLS/TLCP/upgrade hooks).
+- `pub fun SmartHttpAdapter.Listen(var self, host: String, port: U16) -> Result[Unit,smart_http.HttpError]` — Binds and listens on `host:port` (pass `0u16` for an ephemeral loopback port).
+- `pub fun SmartHttpAdapter.ServeUntilShutdown(var self, drainTimeout: time.Duration) -> Result[Unit,smart_http.HttpError]` — Starts the bound `SmartHttpServer` and blocks until `SIGINT`/`SIGTERM` arrives (via pure-Lin
+- `pub fun SmartHttpAdapter.PoolStats(self) -> smart_http.PoolStatsSnapshot` — Returns `RequestCtxPool` reuse and explicit zeroization telemetry.
+- `pub fun SmartHttpAdapter.Start(var self) -> Result[Unit,smart_http.HttpError]`
+- `pub fun SmartHttpAdapter.Serve(var self) -> Result[Unit,smart_http.HttpError]`
+- `pub fun SmartHttpAdapter.Shutdown(var self)`
+- `pub fun SmartHttpAdapter.BoundPort(self) -> U16`
+- `pub fun SmartHttpAdapter.ActiveConnections(self) -> I64`
+- `pub struct SmartHttpArborHandler { /* private fields */ }` — Sans-IO `smart_http.HttpHandler` adapter bridging `ArborApp` routes and middlewares onto `smart-http`.
+- `pub fun SmartHttpArborHandler.New(app: ArborApp, requestBudget: time.Duration, authCodec: Option[dyn tsec.SessionTokenCodec], sessionCookieName: String, csrfCookieName: String) -> Result[SmartHttpArborHandler,tcore.ArborError]` — Builds a Sans-IO `SmartHttpArborHandler` for `app`.
+- `pub fun SmartHttpArborHandler.WsUpgradeCount(self) -> I64` — Returns how many connections upgraded to RFC 6455 WebSocket on this port.
+- `pub fun SmartHttpArborHandler.FastProbeCount(self) -> I64` — Returns how many `/healthz` / `/readyz` requests executed on the zero-context fast path.
+- `pub fun SmartHttpArborHandler.AuthDispatchCount(self) -> I64` — Returns how many requests executed through `ArborRequestContext` and optional dual-track auth.
+- `pub fun SmartHttpArborHandler.SendFileCount(self) -> I64` — Returns how many file responses streamed through `smart-http` zero-copy `SendFile`.
+- `pub fun SmartHttpArborHandler.AsHandlerFn(self) -> smart_http.HttpHandlerFn` — Converts this handler into a `smart_http.HttpHandlerFn` closure (composable with `smart_http.ApplyMiddlewares`).
+- `pub fun SmartHttpArborHandler.ServeHttp(self, var ctx: smart_http.RequestCtx)` — Dispatches `ctx` onto `ArborApp`, executing `/healthz` and `/readyz` on a zero-context fast path
+- `pub struct StdHttpServerOptions { pub maxKeepAliveRequests: I64 pub readTimeout: time.Duration pub writeTimeout: time.Duration pub maxHeaderBytes: I64 pub maxBodyBytes: I64 pub requestBudget: time.Duration pub authCodec: Option[dyn tsec.SessionTokenCodec] pub sessionCookieName: String pub csrfCookieName: String }` — Configuration for `StdHttpAdapter` (`std.http.Server` fallback).
+- `pub fun StdHttpServerOptions.Default() -> StdHttpServerOptions` — Returns default `std.http` adapter options with unlimited keep-alive (`maxKeepAliveRequests = 0`).
+- `pub fun BuildStdServerConfig(opts: StdHttpServerOptions) -> http.ServerConfig` [HAS_NET] — Builds a `std.http.ServerConfig` with explicit `maxKeepAliveRequests` (`0` by default).
+- `pub struct StdHttpAdapter { /* private fields */ }` — HTTP/1.1 `std.http` server adapter bridging `ArborApp` with fast-path `/healthz` & `/readyz`
+- `pub fun StdHttpAdapter.New(app: ArborApp, opts: StdHttpServerOptions) -> Result[StdHttpAdapter,tcore.ArborError]` — Creates a `StdHttpAdapter` backed by `app` and `opts`.
+- `pub fun StdHttpAdapter.ServerConfig(self) -> http.ServerConfig` — Returns the effective `std.http.ServerConfig` (explicitly enforcing `maxKeepAliveRequests`).
+- `pub fun StdHttpAdapter.FastProbeCount(self) -> I64` — Returns how many `/healthz` / `/readyz` requests took the zero-context fast-path bypass.
+- `pub fun StdHttpAdapter.AuthDispatchCount(self) -> I64` — Returns how many requests ran through full `ArborRequestContext` / dual-track auth dispatch.
+- `pub fun StdHttpAdapter.HandleStdRequest(self, req: http.Request) -> http.Response` — Handles a single `std.http.Request`, bypassing `ArborRequestContext` and auth on `/healthz` & `/readyz`.
+- `pub fun StdHttpAdapter.BindAndServe(self, host: String, port: U16) -> Result[Unit,tcore.ArborError]` — Binds `host:port` via `std.http.Server` with `maxKeepAliveRequests = 0` and serves until closed.
+- `pub fun StdHttpAdapter.BindAndServeGraceful(self, host: String, port: U16, shutdownTimeout: time.Duration) -> Result[Unit,tcore.ArborError]` — Binds `host:port` via `std.http.Server`, registers a native `SIGINT`/`SIGTERM` graceful
+- `pub fun ArborResponseToStdHttp(resp: ArborResponse) -> http.Response` [HAS_NET] — Converts a `ArborResponse` into a `std.http.Response` (falling back to bounded `std.fs` reads
+- `pub const MAX_EXTENDS_DEPTH: I64` — Hard recursion limits preventing template include/extends bombs.
+- `pub const MAX_INCLUDE_DEPTH: I64` — Hard recursion limits preventing template include/extends bombs.
+- `pub struct SafeHtml { /* private fields */ }` — Opaque trusted HTML fragment.
+- `pub struct AdminPortalStatus { pub installLockStatus: String pub migrationStatus: String pub modules: List[String] pub routeCount: I64 pub docsUrl: String pub openApiUrl: String }` — Live operational status surfaced on the `/_admin` portal linking `/_docs`, `/openapi.json`, migrations, topology, and `install.lock`.
+- `pub fun SafeHtml.Escaped(untrusted: String) -> SafeHtml` — Escapes untrusted text for safe HTML body/attribute interpolation.
+- `pub fun SafeHtml.Empty() -> SafeHtml` — Returns an empty trusted HTML fragment.
+- `pub fun SafeHtml.AsString(self) -> String` — Returns the underlying rendered HTML string.
+- `pub fun EscapeHtmlText(s: String) -> String` — Escapes `<`, `>`, `&`, `"`, and `'` for zero-trust HTML output.
+- `pub trait ViewEngine { fun RenderHtml(self, tplPath: String, ctx: tmpl.Context, slots: Map[String,SafeHtml]) -> Result[SafeHtml,tcore.ArborError] fun RenderAdminSafe(self, pageTitle: String, body: SafeHtml) -> Result[SafeHtml,tcore.ArborError] fun ReloadDev(self) -> Result[Unit,tcore.ArborError] }` — 7. ViewEngine DIP trait (Spec 86 §2.2).
+- `pub fun GenerateCspNonce() -> Result[String,tcore.ArborError]` — Generates a 128-bit CSPRNG CSP script nonce (URL-safe base64).
+- `pub fun DefaultSecurityHeaders(cspNonce: String, enableHsts: Bool) -> Map[String,String]` — Builds default hardened HTTP security response headers (CSP with nonce, XFO, nosniff, Referrer-Policy, optional HSTS).
+- `pub fun RenderMobileShellHtml(pageTitle: String, body: SafeHtml, isAdmin: Bool) -> SafeHtml` — Renders a Mobile-First responsive HTML5 shell (zero Node.js, PWA viewport ready).
+- `pub fun ValidateTemplatePath(rawPath: String) -> Result[String,tcore.ArborError]` — Validates a template relative path (rejects empty, absolute, backslash, NUL, and `..` path traversal).
+- `pub struct HtmlViewEngine { /* private fields */ }` — Extended HTML template engine layered cleanly atop `grove.tmpl`:
+- `pub fun HtmlViewEngine.FromMap(templates: Map[String,String]) -> HtmlViewEngine` — Creates a `HtmlViewEngine` backed by an explicit template map (useful for unit tests and programmatic registration).
+- `pub fun HtmlViewEngine.FromEmbedFs(fs: embed.Fs, prefix: String) -> HtmlViewEngine` — Creates a `HtmlViewEngine` loaded from a zero-GC `@Embed("views/**/*.html")` `core.embed.Fs`.
+- `pub fun HtmlViewEngine.Register(self, path: String, source: String) -> Result[Unit,tcore.ArborError]` — Registers or overrides a single template source in memory.
+- `pub fun HtmlViewEngine.ReloadCount(self) -> I64` — Returns the number of `ReloadDev()` calls executed.
+- `pub fun HtmlViewEngine.RenderHtml(self, tplPath: String, ctx: tmpl.Context, slots: Map[String,SafeHtml]) -> Result[SafeHtml,tcore.ArborError]`
+- `pub fun HtmlViewEngine.RenderAdminSafe(self, pageTitle: String, body: SafeHtml) -> Result[SafeHtml,tcore.ArborError]`
+- `pub fun HtmlViewEngine.ReloadDev(self) -> Result[Unit,tcore.ArborError]`
+- `pub fun ResolveSpaAsset(fs: embed.Fs, requestPath: String) -> Option[String]` — Resolves SPA static asset or History API fallback (`index.html`) from `@Embed("web/dist/**/*")` `embed.Fs`.
+- `pub fun SafeHtml.FromVNode(node: loom_ui.VNode) -> SafeHtml` — Constructs a trusted `SafeHtml` fragment directly from a zero-trust escaped `loom_ui.VNode`.
+- `pub fun RenderLoomAdminPage(pageTitle: String, body: loom_ui.VNode) -> SafeHtml` — Renders a responsive mobile-first `/_admin` page wrapping `body` (`loom_ui.VNode`) inside the Lin Cyan admin shell.
+- `pub struct AdminMetric { pub title: String pub value: String pub delta: String }` — Metric descriptor rendered via `loom-ui` `MetricCard` in `/_admin`.
+- `pub fun DefaultAdminMetricCard(title: String, value: String, delta: String) -> loom_ui.VNode` — Builds a default `/_admin` dashboard card using `loom-ui` components.
+- `pub fun RenderAdminMetricCardSafe(title: String, value: String, delta: String) -> SafeHtml` — Renders a single `loom-ui` metric card directly into a trusted `SafeHtml` slot fragment.
+- `pub fun RenderLoomAdminDashboard(pageTitle: String, metrics: List[AdminMetric], note: String) -> SafeHtml` — Renders a complete `/_admin` dashboard page using `loom-ui` VNodes without requiring callers to match `dep_loom_ui` package aliases.
+- `pub fun RenderLoomAdminPortal(pageTitle: String, metrics: List[AdminMetric], status: AdminPortalStatus, note: String) -> SafeHtml` — Renders an enriched `/_admin` operations portal with cards & quick links for `/_docs`, `/openapi.json`,
+- `pub fun RenderPlainAdminPage(pageTitle: String, bodyHtml: SafeHtml) -> SafeHtml` — Renders a safe escaped `/_admin` shell page when `views-loom` is disabled.
+- `pub fun RenderPlainAdminPortal(pageTitle: String, status: AdminPortalStatus, note: String) -> SafeHtml` — Renders a plain escaped `/_admin` operations portal with `/_docs`, `/openapi.json`, migration, topology, and `install.lock` cards.
+- `pub const DEFAULT_ARBOR_WS_MAX_FRAME_BYTES: I64` — Default maximum WebSocket message/frame payload size (`64 KiB`).
+- `pub enum EndpointAuthMode { Public(String) Authenticated Policy(String) }` — Fail-closed authorization contract shared by `app.Ws(...)` and `app.MountMcp(...)` (`ARBOR001`).
+- `pub fun ValidateEndpointAuthMode(kind: String, path: String, authMode: EndpointAuthMode) -> Result[Unit,tcore.ArborError]` — Validates `authMode` at registration time, rejecting empty `Public` reason or empty `Policy` name (`ARBOR001`).
+- `pub fun AuthorizeEndpointRequest(ctx: dyn tcore.RequestContext, authMode: EndpointAuthMode, defaultResource: String, auditAction: String, resourceId: String, policyOpt: Option[tsec.PolicyEngine], auditOpt: Option[dyn tsec.AuditSink]) -> Result[Unit,tcore.ArborError]` — Enforces `authMode` fail-closed against `ctx`, optional `PolicyEngine`, and optional `AuditSink`.
+- `pub enum WsEvent { Connected Text(String) Binary(List[U8]) Ping(List[U8]) Pong(List[U8]) Closed(I64, String) }` — Lifecycle and message events delivered to `WsHandler` on an upgraded RFC 6455 session.
+- `pub const WS_OP_TEXT: U8` — Wire opcode constants passed to `WsSession`'s transport callback.
+- `pub const WS_OP_BINARY: U8` — Wire opcode constants passed to `WsSession`'s transport callback.
+- `pub const WS_OP_CLOSE: U8` — Wire opcode constants passed to `WsSession`'s transport callback.
+- `pub const WS_OP_PING: U8` — Wire opcode constants passed to `WsSession`'s transport callback.
+- `pub const WS_OP_PONG: U8`
+- `pub struct WsSession { /* private fields */ }` — Ergonomic RFC 6455 WebSocket session bound to an authenticated `RequestContext`.
+- `pub fun WsSession.New(id: I64, path: String, ctx: dyn tcore.RequestContext, sendFrameFn: Func(U8,Slice[U8])->Result[Unit,tcore.ArborError], closeFn: Func(I64,String)->Unit) -> WsSession` — Constructs a `WsSession` backed by transport send/close closures (also handy in unit tests).
+- `pub fun WsSession.Id(self) -> I64` — Returns the unique connection session ID.
+- `pub fun WsSession.Path(self) -> String` — Returns the matched WebSocket endpoint path.
+- `pub fun WsSession.Context(self) -> dyn tcore.RequestContext` — Returns the authenticated `RequestContext` (trace ID, tenant, actor, path/query params, headers).
+- `pub fun WsSession.IsClosed(self) -> Bool` — Returns `true` if this session has been closed.
+- `pub fun WsSession.SendText(self, text: String) -> Result[Unit,tcore.ArborError]` — Sends an unmasked server-to-client RFC 6455 UTF-8 text frame.
+- `pub fun WsSession.SendBinary(self, data: Slice[U8]) -> Result[Unit,tcore.ArborError]` — Sends an unmasked server-to-client RFC 6455 binary frame.
+- `pub fun WsSession.SendPing(self, payload: Slice[U8]) -> Result[Unit,tcore.ArborError]` — Sends an RFC 6455 Ping control frame (`<= 125` bytes).
+- `pub fun WsSession.SendPong(self, payload: Slice[U8]) -> Result[Unit,tcore.ArborError]` — Sends an RFC 6455 Pong control frame (`<= 125` bytes).
+- `pub fun WsSession.Close(self, code: I64, reason: String)` — Sends an RFC 6455 Close control frame (`code`, `reason`) and closes the underlying session (idempotent).
+- `pub type WsHandler = Func(WsSession,WsEvent)->Unit` — Callback invoked for lifecycle and message events on an upgraded `WsSession`.
+- `pub struct WsRouteOptions { pub subprotocol: String pub maxFrameBytes: I64 pub allowedOrigins: List[String] pub moduleName: String }` — Optional per-endpoint WebSocket settings (subprotocol, Origin allowlist, frame size budget).
+- `pub fun WsRouteOptions.Default() -> WsRouteOptions` — Returns default bounded WebSocket endpoint options (`64 KiB` max frame, no subprotocol).
+- `pub struct WsRouteMeta { pub path: String pub moduleName: String pub subprotocol: String pub maxFrameBytes: I64 pub isPublic: Bool pub policyName: String pub publicReason: String }` — Public introspection metadata describing a registered WebSocket endpoint.
+- `pub fun IsWsOriginAllowed(origin: String, allowedOrigins: List[String]) -> Bool` — Checks `Origin` header against `allowedOrigins` (empty allowlist permits missing or loopback/any origin;
+

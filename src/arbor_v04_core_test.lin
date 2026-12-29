@@ -1,0 +1,285 @@
+//! Core unit tests for `arbor 0.4.0`:
+//! 1. `@Embed` Single-Binary Static/SPA Bundle (`RegisterEmbeddedDir`, `ETag`/`304`, SPA fallback, traversal guards).
+//! 2. Lin-Native `std.hot` Signed Live-Reload (`HotReloadManager`, Ed25519 signature policy, `AuditChain`, `/_admin/hot`).
+//! 3. Unified `EndpointAuthMode` / `WsSession` / `RouteGroup.Ws` fail-closed `ARBOR001` invariants.
+
+@file:When(BuildTarget.IS_TEST)
+
+import core.embed
+import std.crypto
+import std.strings
+import std.testing
+import std.time
+import arbor.core as tcore
+import arbor.security as tsec
+import arbor.web as tweb
+
+@Embed("testdata/embed_spa/**/*")
+const TEST_V04_EMBED_SPA: embed.Fs
+
+@Test
+fun TestV040_EmbedSingleBinarySpaBundleEtag304AndTraversal(t: ^testing.Test) {
+	t.Assert(TEST_V04_EMBED_SPA.Len() >= 3, "expected @Embed fixture files")
+
+	let app = t.AssertOk(tweb.ArborApp.Default())
+	_ = t.AssertOk(app.RegisterEmbeddedDir("/ui", TEST_V04_EMBED_SPA, tweb.EmbeddedMountOptions.Spa("testdata/embed_spa")))
+	app.MarkReady()
+
+	// Duplicate mount rejected
+	let dup = app.RegisterEmbeddedDir("/ui", TEST_V04_EMBED_SPA, tweb.EmbeddedMountOptions.Spa("testdata/embed_spa"))
+	t.Assert(dup.IsErr(), "duplicate embedded mount must fail")
+
+	// Reserved prefix rejected
+	let resv = app.RegisterEmbeddedDir("/healthz", TEST_V04_EMBED_SPA, tweb.EmbeddedMountOptions.Default())
+	t.Assert(resv.IsErr(), "reserved operational prefix must fail")
+
+	// 1. Index root `/ui` and `/ui/`
+	let rRoot = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui" })
+	t.Equal(rRoot.status, 200)
+	t.Assert(rRoot.contentType.Contains("text/html"))
+	t.Assert(rRoot.body.Contains("arbor-v04-embed-spa"))
+	t.Equal(rRoot.headers.Get("Cache-Control") ?? "", "no-cache")
+	let rootEtag = rRoot.headers.Get("ETag") ?? ""
+	t.Assert(rootEtag.StartsWith("\"") && rootEtag.EndsWith("\""))
+
+	// 2. Static JS asset with ETag & long cache
+	let rJs = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/app.js" })
+	t.Equal(rJs.status, 200)
+	t.Assert(rJs.contentType.Contains("javascript"))
+	t.Assert(rJs.body.Contains("arbor v0.4.0"))
+	t.Equal(rJs.headers.Get("Cache-Control") ?? "", "public, max-age=3600")
+	let jsEtag = rJs.headers.Get("ETag") ?? ""
+	t.Assert(jsEtag.Len() > 4)
+
+	// 3. Conditional GET If-None-Match (exact + weak W/ + list) -> 304 Not Modified
+	let hdrs304 = Map[String, String].New()
+	hdrs304.Set("If-None-Match", jsEtag)
+	let r304 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/app.js"; headers: hdrs304 })
+	t.Equal(r304.status, 304)
+	t.Equal(r304.body, "")
+	t.Equal(r304.headers.Get("ETag") ?? "", jsEtag)
+
+	let hdrsWeak = Map[String, String].New()
+	hdrsWeak.Set("If-None-Match", #""other", W/"# + jsEtag)
+	let rWeak304 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/app.js"; headers: hdrsWeak })
+	t.Equal(rWeak304.status, 304)
+
+	// 4. HEAD returns metadata with empty body
+	let rHead = app.DispatchRequest(tweb.ArborRequest{ method: "HEAD"; path: "/ui/styles.css" })
+	t.Equal(rHead.status, 200)
+	t.Assert(rHead.contentType.Contains("text/css"))
+	t.Equal(rHead.body, "")
+
+	// 5. SPA fallback for extension-less deep client route
+	let rSpa = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/orders/42/detail" })
+	t.Equal(rSpa.status, 200)
+	t.Assert(rSpa.contentType.Contains("text/html"))
+	t.Assert(rSpa.body.Contains("arbor-v04-embed-spa"))
+	t.Equal(rSpa.headers.Get("Cache-Control") ?? "", "no-cache")
+
+	// 6. Missing asset WITH file extension MUST return 404 (not index.html)
+	let rMiss = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/missing.js" })
+	t.Equal(rMiss.status, 404)
+
+	// 7. POST to embedded mount -> RFC 9110 405 with Allow: GET, HEAD
+	let r405 = app.DispatchRequest(tweb.ArborRequest{ method: "POST"; path: "/ui/app.js" })
+	t.Equal(r405.status, 405)
+	t.Equal(r405.headers.Get("Allow") ?? "", "GET, HEAD")
+
+	// 8. Traversal attacks fail closed with 403
+	let rTrav1 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/../../etc/passwd" })
+	t.Equal(rTrav1.status, 403)
+	let rTrav2 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/ui/%2e%2e/secret" })
+	t.Equal(rTrav2.status, 403)
+
+	// 9. Direct ArborResponse.EmbeddedAsset helper
+	let direct200 = t.AssertOk(tweb.ArborResponse.EmbeddedAsset(b"hello-embed", "greeting.txt", "", "max-age=60"))
+	t.Equal(direct200.status, 200)
+	t.Equal(direct200.body, "hello-embed")
+	let dEtag = direct200.headers.Get("ETag") ?? ""
+	let direct304 = t.AssertOk(tweb.ArborResponse.EmbeddedAsset(b"hello-embed", "greeting.txt", dEtag, "max-age=60"))
+	t.Equal(direct304.status, 304)
+	t.Equal(direct304.body, "")
+}
+
+@Test
+fun TestV040_HotReloadManagerSignedPolicyAuditAndAdminRoutes(t: ^testing.Test) {
+	// 1. ProdSigned without trustedPublicKey MUST fail closed at construction
+	let badCfg = tweb.HotReloadConfig{ mode: .ProdSigned; trustedPublicKey: .None }
+	let badMgr = tweb.HotReloadManager.New(badCfg, .None)
+	match badMgr {
+		.Err(e) => t.Equal(e.code, "HOT_MISSING_PUBLIC_KEY")
+		.Ok(_) => t.Fail("ProdSigned without public key must fail closed")
+	}
+
+	// 2. Construct Ed25519 keypair + AuditChain + PolicyEngine
+	var seed: Array[U8, 32] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		seed[i] = (i * 13 + 7 & 0xFF) as U8
+		i += 1
+	}
+	let pubKey = crypto.Ed25519PublicKey(seed)
+	let profile = t.AssertOk(tsec.StandardProfile.FromMasterSecret("hot-audit-key", "0123456789abcdef0123456789abcdef"))
+	defer {
+		profile.Close()
+	}
+	let audit = tsec.AuditChain.New(profile, "hot-audit-key")
+	let policy = tsec.PolicyEngine.New(false)
+	policy.Grant("ops_admin", "ops", "hot_reload", false)
+
+	let mgr = t.AssertOk(tweb.HotReloadManager.New(tweb.HotReloadConfig.ProdSigned(pubKey), .Some(audit)))
+	let resolver = t.AssertOk(tcore.TrustedProxyResolver.FromCidrs([]))
+	let ctx = tcore.ArborRequestContext.New(
+		"127.0.0.1",
+		Map[String, String].New(),
+		resolver,
+		time.Duration.FromSeconds(5),
+	)
+	ctx.SetActor(tcore.Principal{
+		subjectId: "u-ops"
+		tenantId: "t-1"
+		roles: ["ops_admin"]
+		authMethods: ["pwd"]
+		sessionId: "sess-hot-1"
+	})
+
+	// 3. Unsigned patch rejected in ProdSigned mode -> HOT_SIGNATURE_REQUIRED + audit deny
+	let dummyPayload = b"NOT-A-VALID-LBC-PAYLOAD-12345678"
+	match mgr.ApplyPatchBytes(ctx, dummyPayload, .None) {
+		.Err(e) => t.Equal(e.code, "HOT_SIGNATURE_REQUIRED")
+		.Ok(_) => t.Fail("unsigned patch must be rejected in ProdSigned mode")
+	}
+
+	// 4. Tampered Ed25519 signature rejected BEFORE parsing .lbc magic -> HOT_SIGNATURE_INVALID
+	var badSig = crypto.Ed25519Sign(seed, dummyPayload)
+	badSig[0] = badSig[0] ^ 0xFFu8
+	match mgr.ApplyPatchBytes(ctx, dummyPayload, .Some(badSig)) {
+		.Err(e) => t.Equal(e.code, "HOT_SIGNATURE_INVALID")
+		.Ok(_) => t.Fail("tampered signature must be rejected")
+	}
+
+	// 5. Valid Ed25519 signature passes signature gate and reaches .lbc magic check
+	let goodSig = crypto.Ed25519Sign(seed, dummyPayload)
+	match mgr.ApplyPatchBytes(ctx, dummyPayload, .Some(goodSig)) {
+		.Err(e) => t.Assert(
+			e.code != "HOT_SIGNATURE_INVALID" && e.code != "HOT_SIGNATURE_REQUIRED",
+			"valid signature must pass Ed25519 check and reach .lbc validator, got: " + e.code,
+		)
+		.Ok(_) => t.Fail("non-LBC payload should not load as valid patch")
+	}
+
+	// 6. Unsigned PollDevWatch forbidden in ProdSigned mode
+	match mgr.PollDevWatch(ctx, "/tmp/nonexistent.lbc") {
+		.Err(e) => t.Equal(e.code, "HOT_WATCH_FORBIDDEN_IN_PROD")
+		.Ok(_) => t.Fail("PollDevWatch must be rejected in ProdSigned mode")
+	}
+
+	// 7. RevertAll succeeds, increments totalReverts, and emits audit event
+	let activeId = mgr.RevertAll(ctx)
+	t.Equal(activeId as I64, 0)
+	let st = mgr.Status()
+	t.Equal(st.mode, tweb.HotReloadMode.ProdSigned)
+	t.Assert(st.requireSignature)
+	t.Assert(st.totalRejected >= 4)
+	t.Equal(st.totalReverts, 1)
+
+	// 8. Guarded /_admin/hot + /_admin/hot/revert routes enforce ARBOR001, 401, 403, and 200
+	let app = t.AssertOk(tweb.ArborApp.Default())
+	app.ConfigureGovernance(.Some(policy), .Some(audit))
+	app.MarkReady()
+
+	let badAdminReg = mgr.RegisterAdminRoutes(app, "")
+	t.Assert(badAdminReg.IsErr(), "empty policyName on /_admin/hot must violate ARBOR001")
+	_ = t.AssertOk(mgr.RegisterAdminRoutes(app, "ops:hot_reload"))
+
+	// Anonymous -> 401
+	let r401 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/_admin/hot" })
+	t.Equal(r401.status, 401)
+
+	// Non-admin actor -> 403
+	let guest = tcore.Principal{
+		subjectId: "u-guest"
+		tenantId: "t-1"
+		roles: ["viewer"]
+		authMethods: ["pwd"]
+		sessionId: "sess-guest"
+	}
+	let r403 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/_admin/hot"; actor: .Some(guest) })
+	t.Equal(r403.status, 403)
+
+	// Authorized ops_admin -> 200 status & 200 revert
+	let admin = tcore.Principal{
+		subjectId: "u-ops"
+		tenantId: "t-1"
+		roles: ["ops_admin"]
+		authMethods: ["pwd"]
+		sessionId: "sess-admin"
+	}
+	let rStatus = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/_admin/hot"; actor: .Some(admin) })
+	t.Equal(rStatus.status, 200)
+	t.Assert(rStatus.body.Contains(#""mode":"prod_signed""#))
+	t.Assert(rStatus.body.Contains(#""require_signature":true"#))
+
+	let rRev = app.DispatchRequest(tweb.ArborRequest{ method: "POST"; path: "/_admin/hot/revert"; actor: .Some(admin) })
+	t.Equal(rRev.status, 200)
+	t.Assert(rRev.body.Contains(#""reverted":true"#))
+
+	// Audit chain must be 100% tamper-evident valid across all deny/allow/revert events!
+	let vr = t.AssertOk(audit.VerifyRange(1, 100))
+	t.Assert(vr.valid, "audit chain verification must pass")
+	t.Assert(vr.checkedCount >= 6, "expected >= 6 audit events, got " + vr.checkedCount.ToString())
+}
+
+@Test
+fun TestV040_WsRouteArbor001AndSessionErgonomics(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.Default())
+
+	// Fail-closed ARBOR001 validation on Ws / WsPublic / RouteGroup.Ws
+	t.Assert(app.Ws("/ws/bad1", .Public("")) { _s, _e => }.IsErr(), "empty public reason rejected")
+	t.Assert(app.Ws("/ws/bad2", .Policy("  ")) { _s, _e => }.IsErr(), "empty policy name rejected")
+	t.Assert(app.Ws("no-leading-slash", .Authenticated) { _s, _e => }.IsErr(), "missing slash rejected")
+
+	_ = t.AssertOk(app.Ws("/ws/orders/:id", .Policy("orders:stream")) { _s, _e => })
+	let grp = app.Group("/api/v1/chat", "chat")
+	_ = t.AssertOk(grp.WsPublic("/lobby", "public lobby demo") { _s, _e => })
+	t.Assert(app.Ws("/api/v1/chat/lobby", .Authenticated) { _s, _e => }.IsErr(), "duplicate ws path rejected")
+
+	let wsMetas = app.WsRoutes()
+	t.Equal(wsMetas.Len(), 2)
+	t.Equal(wsMetas[0].path, "/ws/orders/:id")
+	t.Equal(wsMetas[0].policyName, "orders:stream")
+	t.Equal(wsMetas[1].path, "/api/v1/chat/lobby")
+	t.Assert(wsMetas[1].isPublic)
+
+	// WsSession SendText / SendBinary / SendPing / Close idempotency
+	let sentLog = box List[String].New()
+	let closedCode = box 0
+	let resolver = t.AssertOk(tcore.TrustedProxyResolver.FromCidrs([]))
+	let ctx = tcore.ArborRequestContext.New(
+		"127.0.0.1",
+		Map[String, String].New(),
+		resolver,
+		time.Duration.FromSeconds(5),
+	)
+	let sess = tweb.WsSession.New(42, "/ws/orders/99", ctx, (op, data) => {
+		(*sentLog).Push((op as I64).ToString() + ":" + String.FromBytes(data))
+		.Ok(.())
+	}) { code, _reason =>
+		*closedCode = code
+	}
+	t.Equal(sess.Id(), 42)
+	t.Equal(sess.Path(), "/ws/orders/99")
+	_ = t.AssertOk(sess.SendText("hello"))
+	_ = t.AssertOk(sess.SendBinary(b"bin"))
+	_ = t.AssertOk(sess.SendPing(b"ping"))
+	t.Equal((*sentLog).Len(), 3)
+	t.Equal((*sentLog)[0], "1:hello")
+	t.Equal((*sentLog)[1], "2:bin")
+	t.Equal((*sentLog)[2], "9:ping")
+	sess.Close(1000, "done")
+	t.Assert(sess.IsClosed())
+	t.Equal(*closedCode, 1000)
+	// Sending after close fails cleanly
+	t.Assert(sess.SendText("after-close").IsErr())
+}

@@ -1,0 +1,13 @@
+//! GC soft memory limit runtime hooks (`BuildTarget.HAS_GC`).
+
+@file:When(BuildTarget.HAS_GC)
+
+import std.runtime
+
+internal fun RuntimeSetMemoryLimit(limit: I64) -> I64 {
+	runtime.SetMemoryLimit(limit)
+}
+
+internal fun RuntimeSupportsMemoryLimit() -> Bool {
+	true
+}

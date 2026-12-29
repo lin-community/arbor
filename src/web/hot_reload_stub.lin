@@ -1,0 +1,62 @@
+//! WASI / non-threaded stub for `HotReloadManager` when native `std.hot` is unavailable.
+
+@file:When(!(BuildTarget.HAS_GC && BuildTarget.HAS_FS && BuildTarget.HAS_THREADS))
+
+import arbor.core as tcore
+
+internal fun HotRuntimeSupported() -> Bool {
+	false
+}
+
+internal fun HotRuntimeActivePatchId() -> U64 {
+	0 as U64
+}
+
+internal fun HotRuntimeRevertAll() {}
+
+internal fun HotRuntimeLoadSigned(
+	_data: Slice[U8],
+	_publicKey: Array[U8, 32],
+	_signature: Array[U8, 64],
+	_requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	.Err(tcore.ArborError.InvalidConfig(
+		"HOT_UNSUPPORTED",
+		"arbor: std.hot live-reload is not supported on this build target",
+	))
+}
+
+internal fun HotRuntimeLoadDev(
+	_data: Slice[U8],
+	_publicKeyOpt: ?Array[U8, 32],
+	_signatureOpt: ?Array[U8, 64],
+	_requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	.Err(tcore.ArborError.InvalidConfig(
+		"HOT_UNSUPPORTED",
+		"arbor: std.hot live-reload is not supported on this build target",
+	))
+}
+
+internal fun HotRuntimeLoadFileSigned(
+	_patchPath: String,
+	_sigPath: String,
+	_publicKey: Array[U8, 32],
+	_requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	.Err(tcore.ArborError.InvalidConfig(
+		"HOT_UNSUPPORTED",
+		"arbor: std.hot live-reload is not supported on this build target",
+	))
+}
+
+internal fun HotRuntimePollWatch(
+	_path: String,
+	var _lastSha: String,
+	var _lastSize: I64,
+) -> ?HotReloadReport ! tcore.ArborError {
+	.Err(tcore.ArborError.InvalidConfig(
+		"HOT_UNSUPPORTED",
+		"arbor: std.hot live-reload is not supported on this build target",
+	))
+}

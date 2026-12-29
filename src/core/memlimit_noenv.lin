@@ -1,0 +1,7 @@
+//! `LIN_MEMLIMIT` environment fallback stub (`!BuildTarget.HAS_PROCESS`).
+
+@file:When(!BuildTarget.HAS_PROCESS)
+
+internal fun LookupLinMemLimitEnv() -> ?String {
+	.None
+}

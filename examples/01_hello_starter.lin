@@ -1,0 +1,36 @@
+//! Crisp `arbor` starter: 7-line Hello World (`GetPublic` + `:name` + `?lang=`) and `RouteGroup` CRUD!
+//! Run: `lin check --deny-warnings examples/01_hello_starter.lin`
+
+import arbor
+
+fun BuildHelloApp() -> arbor.ArborApp ! arbor.ArborError {
+	let app = try arbor.ArborApp.Default()
+	try app.GetPublic("/hello/:name", "public greeting") { ctx, _ =>
+		let name = ctx.Param("name") ?? "world"
+		let lang = ctx.QueryOr("lang", "en")
+		.Ok(arbor.ArborResponse.Json(200, #"{"hello":""# + name + #"","lang":""# + lang + "\"}"))
+	}
+	let orders = app.Group("/api/v1/orders", "orders")
+	try orders.Get("/:id", "orders.CanRead") { ctx, _ =>
+		let id = ctx.Param("id") ?? ""
+		.Ok(arbor.ArborResponse.Json(200, #"{"id":""# + id + #"","trace_id":""# + ctx.TraceId() + "\"}"))
+	}
+	app.MarkReady()
+	.Ok(app)
+}
+
+fun Main() {
+	let app = match BuildHelloApp() {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("failed to initialize arbor app: " + e.ToString())
+			return
+		}
+	}
+	let hello = app.DispatchRequest(arbor.ArborRequest{ method: "GET"; path: "/hello/lin?lang=zh" })
+	let order = app.DispatchRequest(arbor.ArborRequest{ method: "GET"; path: "/api/v1/orders/ord_42" })
+	Println("GET /hello/lin?lang=zh -> " + hello.status.ToString() + " " + hello.body)
+	Println("GET /api/v1/orders/ord_42 -> " + order.status.ToString() + " " + order.body)
+	// To start a live high-throughput smart-http server with SIGINT/SIGTERM graceful shutdown:
+	// _ = app.Serve(8080u16)
+}

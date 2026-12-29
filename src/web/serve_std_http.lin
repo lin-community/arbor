@@ -1,0 +1,26 @@
+//! One-line `ArborApp.Serve(port)` / `ServeOn(host, port)` fallback using `StdHttpAdapter`
+//! (`maxKeepAliveRequests = 0`, `SetMemoryLimit`, `SIGINT`/`SIGTERM` graceful shutdown) when
+//! `smart-http` feature is disabled.
+
+@file:When(!BuildTarget.Feature("smart-http") && BuildTarget.HAS_NET && BuildTarget.HAS_PROCESS &&
+	BuildTarget.HAS_THREADS && (BuildTarget.OS == .Windows || BuildTarget.IS_UNIX))
+
+import std.time
+import arbor.core as tcore
+
+def ArborApp {
+	/// Marks the app ready, binds `cfg.host:port` on `StdHttpAdapter` (`ka=0`), and serves until `SIGINT`/`SIGTERM`.
+	pub fun Serve(self, port: U16) -> Unit ! tcore.ArborError {
+		let cfg = self.Config()
+		let effPort = if port > 0u16 { port } else { cfg.port as U16 }
+		self.ServeOn(cfg.host, effPort)
+	}
+
+	/// Marks the app ready, binds `host:port` on `StdHttpAdapter`, and serves until `SIGINT`/`SIGTERM`.
+	pub fun ServeOn(self, host: String, port: U16) -> Unit ! tcore.ArborError {
+		let cfg = self.Config()
+		self.MarkReady()
+		let adapter = try StdHttpAdapter.New(self, StdHttpServerOptions.Default())
+		adapter.BindAndServeGraceful(host, port, time.Duration.FromSeconds(cfg.shutdownTimeoutSec))
+	}
+}

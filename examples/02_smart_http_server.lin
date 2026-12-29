@@ -1,0 +1,55 @@
+//! High-throughput `SmartHttpAdapter` HTTP/1.1 server example (`maxKeepAliveRequests = 0`,
+//! zero-copy `SendFile` static serving, `std.runtime.SetMemoryLimit`, and `SIGINT`/`SIGTERM` shutdown).
+//! Run: `lin check --deny-warnings examples/02_smart_http_server.lin`
+
+import arbor
+
+fun BuildSmartApp() -> arbor.ArborApp ! arbor.ArborError {
+	var cfg = arbor.ArborConfig.Default()
+	cfg.memoryLimitBytes = try arbor.ParseMemoryLimitBytes("512MiB")
+	let app = try arbor.ArborApp.New(cfg)
+	try app.RegisterStaticDir("/assets", "docs/assets", "public, max-age=3600")
+	try app.RegisterRoute(
+		arbor.RouteMeta{
+			method: "GET"
+			path: "/api/v1/ping"
+			moduleName: "ops"
+			handlerName: "ops.Ping"
+			summary: "Lightweight JSON ping response"
+			isPublic: true
+			publicReason: "public operational ping endpoint"
+		},
+		(ctx, _body) => .Ok(arbor.ArborResponse.Json(
+			200,
+			#"{"pong":true,"version":""# + arbor.VERSION + #"","trace_id":""# + ctx.TraceId() + "\"}",
+		)),
+	)
+	app.MarkReady()
+	.Ok(app)
+}
+
+fun Main() {
+	let app = match BuildSmartApp() {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("app init error: " + e.ToString())
+			return
+		}
+	}
+	var adapter = match arbor.SmartHttpAdapter.New(app, arbor.SmartHttpAdapterConfig.Default()) {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("adapter init error: " + e.ToString())
+			return
+		}
+	}
+	if let .Err(e) = adapter.Listen("127.0.0.1", 0u16) {
+		Println("listen failed: " + e.ToString())
+		return
+	}
+	let port = adapter.BoundPort()
+	Println("SmartHttpAdapter listening on http://127.0.0.1:" + port.ToString())
+	Println("Zero-copy SendFile (/assets/*) and fast-path /healthz probes ready.")
+	// In production, call: adapter.ServeUntilShutdown(time.Duration.FromSeconds(30))
+	adapter.Shutdown()
+}

@@ -1,0 +1,104 @@
+//! Native `std.hot` runtime bridge (`HAS_GC && HAS_FS && HAS_THREADS`).
+
+@file:When(BuildTarget.HAS_GC && BuildTarget.HAS_FS && BuildTarget.HAS_THREADS)
+
+import std.hot
+import arbor.core as tcore
+
+fun MapHotError(e: hot.HotError) -> tcore.ArborError {
+	match e.kind {
+		.SignatureInvalid => tcore.ArborError.Forbidden("HOT_SIGNATURE_INVALID", e.ToString())
+		.PatchDowngrade => tcore.ArborError.Conflict("HOT_PATCH_DOWNGRADE", e.ToString())
+		.InvalidMagic => tcore.ArborError.BadRequest("HOT_INVALID_MAGIC", e.ToString())
+		.UnsupportedVersion => tcore.ArborError.BadRequest("HOT_UNSUPPORTED_VERSION", e.ToString())
+		.HashMismatch => tcore.ArborError.BadRequest("HOT_HASH_MISMATCH", e.ToString())
+		.AbiMismatch => tcore.ArborError.Conflict("HOT_ABI_MISMATCH", e.ToString())
+		.Io => tcore.ArborError.NotFound("HOT_IO_ERROR", e.ToString())
+		.Unsupported => tcore.ArborError.InvalidConfig("HOT_UNSUPPORTED", e.ToString())
+		.InvalidInput => tcore.ArborError.BadRequest("HOT_INVALID_INPUT", e.ToString())
+	}
+}
+
+fun MapHotReport(rep: hot.Report) -> HotReloadReport {
+	HotReloadReport{
+		patchId: rep.patchId
+		patchedFuncs: rep.patchedFuncs
+		addedFuncs: rep.addedFuncs
+		addedGlobals: rep.addedGlobals
+		registeredTypes: rep.registeredTypes
+	}
+}
+
+internal fun HotRuntimeSupported() -> Bool {
+	true
+}
+
+internal fun HotRuntimeActivePatchId() -> U64 {
+	hot.ActivePatchId()
+}
+
+internal fun HotRuntimeRevertAll() {
+	hot.RevertAll()
+}
+
+internal fun HotRuntimeLoadSigned(
+	data: Slice[U8],
+	publicKey: Array[U8, 32],
+	signature: Array[U8, 64],
+	requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	var opts = hot.LoadOptions.Strict(publicKey, signature)
+	opts.requireMonotonic = requireMonotonic
+	opts.minPatchId = if requireMonotonic { 1 as U64 } else { 0 as U64 }
+	match hot.LoadPatchWith(data, opts) {
+		.Ok(rep) => .Ok(MapHotReport(rep))
+		.Err(e) => .Err(MapHotError(e))
+	}
+}
+
+internal fun HotRuntimeLoadDev(
+	data: Slice[U8],
+	publicKeyOpt: ?Array[U8, 32],
+	signatureOpt: ?Array[U8, 64],
+	requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	let opts = hot.LoadOptions{
+		requireMonotonic: requireMonotonic
+		minPatchId: if requireMonotonic { 1 as U64 } else { 0 as U64 }
+		publicKey: publicKeyOpt
+		signature: signatureOpt
+	}
+	match hot.LoadPatchWith(data, opts) {
+		.Ok(rep) => .Ok(MapHotReport(rep))
+		.Err(e) => .Err(MapHotError(e))
+	}
+}
+
+internal fun HotRuntimeLoadFileSigned(
+	patchPath: String,
+	sigPath: String,
+	publicKey: Array[U8, 32],
+	requireMonotonic: Bool,
+) -> HotReloadReport ! tcore.ArborError {
+	match hot.LoadPatchFileSigned(patchPath, sigPath, publicKey, requireMonotonic) {
+		.Ok(rep) => .Ok(MapHotReport(rep))
+		.Err(e) => .Err(MapHotError(e))
+	}
+}
+
+internal fun HotRuntimePollWatch(
+	path: String,
+	var lastSha: String,
+	var lastSize: I64,
+) -> ?HotReloadReport ! tcore.ArborError {
+	let st = box hot.WatchPollState{ lastSha: lastSha; lastSize: lastSize }
+	match hot.PollWatchFileWith(path, st) {
+		.Ok(.Some(rep)) => {
+			lastSha = (*st).lastSha
+			lastSize = (*st).lastSize
+			.Ok(.Some(MapHotReport(rep)))
+		}
+		.Ok(.None) => .Ok(.None)
+		.Err(e) => .Err(MapHotError(e))
+	}
+}

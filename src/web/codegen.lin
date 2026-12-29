@@ -1,0 +1,646 @@
+//! Compile-time zero-reflection `std.gen` Source Generator for `arbor` controllers, HTTP routes,
+//! single-port WebSocket endpoints, and MCP tools (`ArborGen.GenerateFromSnapshot`).
+//!
+//! Scans `@Controller`, `@Get`, `@Post`, `@Put`, `@Patch`, `@Delete`, `@Ws`, `@McpTool`,
+//! `@Policy`, `@Public`, `@Audit`, and `@Summary` annotations from a `std.gen.Snapshot` and emits
+//! static, zero-reflection `RegisterGeneratedRoutes(...)` and `RegisterGeneratedMcpTools(...)`
+//! code while enforcing **compile-time fail-closed `ARBOR001`** on every single handler.
+
+@file:When(BuildTarget.HAS_FS && BuildTarget.HAS_PROCESS)
+
+import std.gen
+import std.strings
+
+/// Configuration for `ArborGen.GenerateFromSnapshot` and `ArborGen.Run`.
+pub struct ArborGenOptions {
+	/// Output filename relative to `LIN_GEN_OUTPUT_DIR` (default `"arbor_routes.gen.lin"`).
+	pub outFile: String = "arbor_routes.gen.lin"
+	/// Import path for `arbor` in generated code (default `"arbor"`).
+	pub arborImport: String = "arbor"
+	/// Import path for `mcp` when `@McpTool` handlers are discovered (default `"mcp"`).
+	pub mcpImport: String = "mcp"
+	/// Whether to emit `RegisterGeneratedMcpTools` when `@McpTool` handlers exist (default `true`).
+	pub includeMcp: Bool = true
+}
+
+def ArborGenOptions {
+	/// Returns default generator options emitting `arbor_routes.gen.lin`.
+	pub fun Default() -> ArborGenOptions {
+		ArborGenOptions{}
+	}
+}
+
+struct ControllerInfo {
+	prefix: String
+	moduleName: String
+}
+
+struct GenHttpRoute {
+	method: String
+	path: String
+	moduleName: String
+	handlerName: String
+	callExpr: String
+	ownerStruct: String
+	isPublic: Bool
+	publicReason: String
+	policyName: String
+	summary: String
+	auditAction: String
+}
+
+struct GenWsRoute {
+	path: String
+	subprotocol: String
+	moduleName: String
+	callExpr: String
+	ownerStruct: String
+	isPublic: Bool
+	publicReason: String
+	policyName: String
+}
+
+struct GenMcpTool {
+	toolName: String
+	description: String
+	inputSchema: String
+	callExpr: String
+	ownerStruct: String
+	isPublic: Bool
+	publicReason: String
+	policyName: String
+	auditAction: String
+}
+
+fun EscapeLinStr(s: String) -> String {
+	let sb = StringBuilder.WithCapacity(s.Len() + 8)
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == b'\\' {
+			sb.Append(#"\\"#)
+		} else if b == b'"' {
+			sb.Append(#"\""#)
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun QuoteLinStr(s: String) -> String {
+	"\"" + EscapeLinStr(s) + "\""
+}
+
+fun JoinGenRoutePath(prefix: String, sub: String) -> String {
+	let p = prefix.Trim()
+	let s = sub.Trim()
+	if p.Len() == 0 {
+		if s.Len() == 0 {
+			return "/"
+		}
+		return if s.StartsWith("/") { s } else { "/" + s }
+	}
+	var cleanP = if p.StartsWith("/") { p } else { "/" + p }
+	for cleanP.Len() > 1 && cleanP.EndsWith("/") {
+		cleanP = cleanP.Slice(0, cleanP.Len() - 1)
+	}
+	if s.Len() == 0 || s == "/" {
+		return cleanP
+	}
+	if s.StartsWith("/") {
+		return cleanP + s
+	}
+	cleanP + "/" + s
+}
+
+fun ControllerParamName(structName: String) -> String {
+	if structName.Len() == 0 {
+		return "ctrl"
+	}
+	let b0 = structName.ByteAt(0)
+	let first = if b0 >= b'A' && b0 <= b'Z' {
+		String.FromBytes([b0 + 32u8])
+	} else {
+		String.FromBytes([b0])
+	}
+	"ctrl_" + first + structName.Slice(1, structName.Len())
+}
+
+fun FindGenHttpAttr(fn: gen.FuncInfo) -> ?struct(String, String) {
+	var i: I64 = 0
+	for i < fn.attrs.Len() {
+		let a = fn.attrs[i]
+		let method = match a.name {
+			"Get" => "GET"
+			"Post" => "POST"
+			"Put" => "PUT"
+			"Patch" => "PATCH"
+			"Delete" => "DELETE"
+			_ => ""
+		}
+		if method.Len() > 0 {
+			let sub = match a.Arg("path", 0) {
+				.Some(v) => v
+				.None => "/"
+			}
+			return .Some(.(method, sub))
+		}
+		i += 1
+	}
+	.None
+}
+
+fun ValidateGenAuthContract(fn: gen.FuncInfo, kindLabel: String, var out: gen.Output) -> ?struct(Bool, String, String) {
+	var hasPublic = false
+	var pubReason = ""
+	var hasPolicy = false
+	var polName = ""
+	var i: I64 = 0
+	for i < fn.attrs.Len() {
+		let a = fn.attrs[i]
+		if a.name == "Public" {
+			hasPublic = true
+			pubReason = match a.Arg("reason", 0) {
+				.Some(v) => v.Trim()
+				.None => ""
+			}
+		} else if a.name == "Policy" {
+			hasPolicy = true
+			polName = match a.Arg("name", 0) {
+				.Some(v) => v.Trim()
+				.None => ""
+			}
+		}
+		i += 1
+	}
+
+	if hasPublic && hasPolicy {
+		out.Error(
+			fn.file,
+			fn.line,
+			"ARBOR001: " + kindLabel + " handler '" + fn.name + "' cannot declare both @Policy and @Public",
+		)
+		return .None
+	}
+	if !hasPublic && !hasPolicy {
+		out.Error(fn.file, fn.line, "ARBOR001: " + kindLabel + " handler '" + fn.name +
+			#"' must declare either @Policy("resource:action") or @Public(reason: "...")"#)
+		return .None
+	}
+	if hasPublic && pubReason.Len() == 0 {
+		out.Error(
+			fn.file,
+			fn.line,
+			"ARBOR001: @Public on " + kindLabel + " handler '" + fn.name + "' requires a non-empty reason",
+		)
+		return .None
+	}
+	if hasPolicy && polName.Len() == 0 {
+		out.Error(
+			fn.file,
+			fn.line,
+			"ARBOR001: @Policy on " + kindLabel + " handler '" + fn.name + "' requires a non-empty policy name",
+		)
+		return .None
+	}
+	.Some(.(hasPublic, pubReason, polName))
+}
+
+fun FindSummaryAndAudit(fn: gen.FuncInfo) -> struct(String, String) {
+	var summary = ""
+	var auditAction = ""
+	var i: I64 = 0
+	for i < fn.attrs.Len() {
+		let a = fn.attrs[i]
+		if a.name == "Summary" {
+			summary = match a.Arg("text", 0) {
+				.Some(v) => v.Trim()
+				.None => ""
+			}
+		} else if a.name == "Audit" {
+			auditAction = match a.Arg("action", 0) {
+				.Some(v) => v.Trim()
+				.None => ""
+			}
+			if auditAction.Len() == 0 {
+				auditAction = if fn.owner.Len() > 0 {
+					fn.owner + "." + fn.name
+				} else {
+					fn.name
+				}
+			}
+		}
+		i += 1
+	}
+	.(summary, auditAction)
+}
+
+fun BuildHandlerCallExpr(fn: gen.FuncInfo, isMethod: Bool) -> String {
+	if isMethod && fn.owner.Len() > 0 {
+		ControllerParamName(fn.owner) + "." + fn.name
+	} else if fn.owner.Len() > 0 {
+		fn.owner + "." + fn.name
+	} else {
+		fn.name
+	}
+}
+
+fun HasSelfParam(fn: gen.FuncInfo) -> Bool {
+	var i: I64 = 0
+	for i < fn.params.Len() {
+		if fn.params[i].isSelf {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Compile-time zero-reflection Source Generator facade for `arbor` (`std.gen`).
+pub struct ArborGen {}
+
+def ArborGen {
+	/// Reads compiler-supplied `std.gen` environment variables, runs `GenerateFromSnapshot`,
+	/// and emits generated `.gen.lin` files & source-mapped diagnostics (returns process exit code).
+	pub fun Run(opts: ArborGenOptions) -> I64 {
+		let input = match gen.ReadInput() {
+			.Ok(i) => i
+			.Err(_) => return 1
+		}
+		let snap = match gen.ParseSnapshot(input.snapshotJson) {
+			.Ok(s) => s
+			.Err(e) => {
+				var out = gen.Output.New()
+				out.Error(input.snapshotPath, 1, "arbor.gen: " + e.ToString())
+				return out.Emit()
+			}
+		}
+		let out = ArborGen.GenerateFromSnapshot(snap, opts)
+		out.Emit()
+	}
+
+	/// Scans `snap` for `@Controller`, `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`, `@Ws`, `@McpTool`,
+	/// `@Policy`, `@Public`, `@Audit`, and `@Summary` declarations, enforcing compile-time `ARBOR001`
+	/// and emitting static zero-reflection registration code.
+	pub fun GenerateFromSnapshot(snap: gen.Snapshot, opts: ArborGenOptions) -> gen.Output {
+		var out = gen.Output.New()
+
+		// 1. Index @Controller structs -> (prefix, moduleName).
+		let ctrlMap = Map[String, ControllerInfo].New()
+		var si: I64 = 0
+		for si < snap.structs.Len() {
+			let st = snap.structs[si]
+			if let .Some(attr) = st.GetAttr("Controller") {
+				let pfx = match attr.Arg("prefix", 0) {
+					.Some(v) => v.Trim()
+					.None => ""
+				}
+				let modName = match attr.Arg("moduleName", 1) {
+					.Some(v) => v.Trim()
+					.None => st.name.ToAsciiLower()
+				}
+				ctrlMap.Set(st.name, ControllerInfo{ prefix: pfx; moduleName: modName })
+			}
+			si += 1
+		}
+
+		let httpRoutes: List[GenHttpRoute] = []
+		let wsRoutes: List[GenWsRoute] = []
+		let mcpTools: List[GenMcpTool] = []
+		let routeControllers: List[String] = []
+		let routeCtrlSeen = Map[String, Bool].New()
+		let mcpControllers: List[String] = []
+		let mcpCtrlSeen = Map[String, Bool].New()
+		let seenHttpKeys = Map[String, Bool].New()
+		let seenWsPaths = Map[String, Bool].New()
+		let seenMcpNames = Map[String, Bool].New()
+
+		// 2. Scan functions & controller methods.
+		var fi: I64 = 0
+		for fi < snap.functions.Len() {
+			let fn = snap.functions[fi]
+			var prefix = ""
+			var modName = "core"
+			if fn.owner.Len() > 0 {
+				if let .Some(ci) = ctrlMap.Get(fn.owner) {
+					prefix = ci.prefix
+					modName = ci.moduleName
+				} else {
+					modName = fn.owner.ToAsciiLower()
+				}
+			}
+			if let .Some(fnCtrl) = fn.GetAttr("Controller") {
+				if let .Some(p) = fnCtrl.Arg("prefix", 0) {
+					prefix = p.Trim()
+				}
+				if let .Some(m) = fnCtrl.Arg("moduleName", 1) {
+					if m.Trim().Len() > 0 {
+						modName = m.Trim()
+					}
+				}
+			}
+
+			let isInstMethod = fn.owner.Len() > 0 && HasSelfParam(fn)
+			let callExpr = BuildHandlerCallExpr(fn, isInstMethod)
+			let .(summaryText, auditAction) = FindSummaryAndAudit(fn)
+
+			// 2a. HTTP routes (@Get / @Post / @Put / @Patch / @Delete)
+			if let .Some(.(method, subPath)) = FindGenHttpAttr(fn) {
+				let fullPath = JoinGenRoutePath(prefix, subPath)
+				match CompileDynamicRoutePattern(fullPath) {
+					.Ok(_) => {}
+					.Err(e) => {
+						out.Error(
+							fn.file,
+							fn.line,
+							"invalid route path '" + fullPath + "' on " + fn.name + ": " + e.message,
+						)
+					}
+				}
+				let dedupKey = method + " " + fullPath
+				if seenHttpKeys.Has(dedupKey) {
+					out.Error(fn.file, fn.line, "DUPLICATE_ROUTE: duplicate annotated HTTP route " + dedupKey)
+				} else {
+					seenHttpKeys.Set(dedupKey, true)
+				}
+				if let .Some(.(isPub, pubReason, polName)) = ValidateGenAuthContract(fn, "HTTP " + method + " " + fullPath, var out) {
+					if isInstMethod && !routeCtrlSeen.Has(fn.owner) {
+						routeCtrlSeen.Set(fn.owner, true)
+						routeControllers.Push(fn.owner)
+					}
+					let effSummary = if summaryText.Len() > 0 {
+						summaryText
+					} else {
+						method + " " + fullPath
+					}
+					httpRoutes.Push(GenHttpRoute{
+						method: method
+						path: fullPath
+						moduleName: modName
+						handlerName: modName + "." + fn.name
+						callExpr: callExpr
+						ownerStruct: if isInstMethod { fn.owner } else { "" }
+						isPublic: isPub
+						publicReason: pubReason
+						policyName: polName
+						summary: effSummary
+						auditAction: auditAction
+					})
+				}
+			}
+
+			// 2b. Single-port WebSocket endpoints (@Ws)
+			if let .Some(wsAttr) = fn.GetAttr("Ws") {
+				let subPath = match wsAttr.Arg("path", 0) {
+					.Some(v) => v
+					.None => "/ws"
+				}
+				let subproto = match wsAttr.Arg("subprotocol", 1) {
+					.Some(v) => v.Trim()
+					.None => ""
+				}
+				let fullPath = JoinGenRoutePath(prefix, subPath)
+				match CompileDynamicRoutePattern(fullPath) {
+					.Ok(_) => {}
+					.Err(e) => {
+						out.Error(
+							fn.file,
+							fn.line,
+							"invalid @Ws path '" + fullPath + "' on " + fn.name + ": " + e.message,
+						)
+					}
+				}
+				if seenWsPaths.Has(fullPath) {
+					out.Error(fn.file, fn.line, "DUPLICATE_WS_ROUTE: duplicate annotated @Ws path " + fullPath)
+				} else {
+					seenWsPaths.Set(fullPath, true)
+				}
+				if let .Some(.(isPub, pubReason, polName)) = ValidateGenAuthContract(fn, "WebSocket " + fullPath, var out) {
+					if isInstMethod && !routeCtrlSeen.Has(fn.owner) {
+						routeCtrlSeen.Set(fn.owner, true)
+						routeControllers.Push(fn.owner)
+					}
+					wsRoutes.Push(GenWsRoute{
+						path: fullPath
+						subprotocol: subproto
+						moduleName: modName
+						callExpr: callExpr
+						ownerStruct: if isInstMethod { fn.owner } else { "" }
+						isPublic: isPub
+						publicReason: pubReason
+						policyName: polName
+					})
+				}
+			}
+
+			// 2c. Governed MCP tools (@McpTool)
+			if let .Some(mcpAttr) = fn.GetAttr("McpTool") {
+				var toolName = match mcpAttr.Arg("name", 0) {
+					.Some(v) => v.Trim()
+					.None => ""
+				}
+				if toolName.Len() == 0 {
+					toolName = fn.name.ToAsciiLower()
+				}
+				let desc = match mcpAttr.Arg("description", 1) {
+					.Some(v) => v.Trim()
+					.None => if summaryText.Len() > 0 {
+						summaryText
+					} else {
+						"MCP tool " + toolName
+					}
+				}
+				let schema = match mcpAttr.Arg("inputSchema", 2) {
+					.Some(v) => v.Trim()
+					.None => #"{"type":"object","properties":{}}"#
+				}
+				if seenMcpNames.Has(toolName) {
+					out.Error(fn.file, fn.line, "MCP_DUPLICATE_TOOL: duplicate @McpTool '" + toolName + "'")
+				} else {
+					seenMcpNames.Set(toolName, true)
+				}
+				if let .Some(.(isPub, pubReason, polName)) = ValidateGenAuthContract(fn, "MCP tool '" + toolName + "'", var out) {
+					if isInstMethod && !mcpCtrlSeen.Has(fn.owner) {
+						mcpCtrlSeen.Set(fn.owner, true)
+						mcpControllers.Push(fn.owner)
+					}
+					mcpTools.Push(GenMcpTool{
+						toolName: toolName
+						description: desc
+						inputSchema: schema
+						callExpr: callExpr
+						ownerStruct: if isInstMethod { fn.owner } else { "" }
+						isPublic: isPub
+						publicReason: pubReason
+						policyName: polName
+						auditAction: auditAction
+					})
+				}
+			}
+
+			fi += 1
+		}
+
+		// Do not emit broken code when compile-time diagnostics (e.g. ARBOR001) failed.
+		var hasErr = false
+		var di: I64 = 0
+		for di < out.diagnostics.Len() {
+			if out.diagnostics[di].severity == .Error {
+				hasErr = true
+				break
+			}
+			di += 1
+		}
+		if hasErr {
+			return out
+		}
+
+		// 3. Emit zero-reflection static Lin registration source.
+		let arborImp = if opts.arborImport.Trim().Len() > 0 {
+			opts.arborImport.Trim()
+		} else {
+			"arbor"
+		}
+		let mcpImp = if opts.mcpImport.Trim().Len() > 0 {
+			opts.mcpImport.Trim()
+		} else {
+			"mcp"
+		}
+		let emitMcp = opts.includeMcp && mcpTools.Len() > 0
+
+		let sb = StringBuilder.WithCapacity(1024 + httpRoutes.Len() * 220 + wsRoutes.Len() * 180 + mcpTools.Len() * 200)
+		sb.Append("//! AUTO-GENERATED BY `arbor.ArborGen` — DO NOT EDIT MANUALLY.\n")
+		sb.Append("//! Zero-reflection compile-time HTTP, WebSocket, and MCP registration table.\n\n")
+		sb.Append("import " + arborImp + "\n")
+		if emitMcp {
+			sb.Append("import " + mcpImp + "\n")
+		}
+		sb.Append("\n")
+
+		// Emit RegisterGeneratedRoutes(app, [controllers...])
+		sb.Append("/// Registers all compile-time annotated HTTP and WebSocket handlers on `app` with zero reflection.\n")
+		sb.Append("pub fun RegisterGeneratedRoutes(\n")
+		sb.Append("\tapp: " + arborImp + ".ArborApp,\n")
+		var rci: I64 = 0
+		for rci < routeControllers.Len() {
+			let cn = routeControllers[rci]
+			sb.Append("\t" + ControllerParamName(cn) + ": " + cn + ",\n")
+			rci += 1
+		}
+		sb.Append(") -> Unit ! " + arborImp + ".ArborError {\n")
+		if httpRoutes.Len() == 0 && wsRoutes.Len() == 0 {
+			sb.Append("\t_ = app\n")
+		}
+
+		var hi: I64 = 0
+		for hi < httpRoutes.Len() {
+			let r = httpRoutes[hi]
+			sb.Append("\ttry app.RegisterRoute(\n")
+			sb.Append("\t\t" + arborImp + ".RouteMeta{\n")
+			sb.Append("\t\t\tmethod: " + QuoteLinStr(r.method) + "\n")
+			sb.Append("\t\t\tpath: " + QuoteLinStr(r.path) + "\n")
+			sb.Append("\t\t\tmoduleName: " + QuoteLinStr(r.moduleName) + "\n")
+			sb.Append("\t\t\thandlerName: " + QuoteLinStr(r.handlerName) + "\n")
+			if r.isPublic {
+				sb.Append("\t\t\tisPublic: true\n")
+				sb.Append("\t\t\tpublicReason: " + QuoteLinStr(r.publicReason) + "\n")
+			} else {
+				sb.Append("\t\t\tpolicyName: " + QuoteLinStr(r.policyName) + "\n")
+			}
+			sb.Append("\t\t\tsummary: " + QuoteLinStr(r.summary) + "\n")
+			sb.Append("\t\t},\n")
+			if r.auditAction.Len() > 0 {
+				sb.Append("\t\t(ctx, body) => {\n")
+				sb.Append("\t\t\tlet res = " + r.callExpr + "(ctx, body)\n")
+				sb.Append("\t\t\tif let .Some(audit) = app.GovernanceAudit() {\n")
+				sb.Append("\t\t\t\tlet outcome = match res {\n")
+				sb.Append("\t\t\t\t\t.Ok(_) => \"allow\"\n")
+				sb.Append("\t\t\t\t\t.Err(_) => \"error\"\n")
+				sb.Append("\t\t\t\t}\n")
+				sb.Append("\t\t\t\t_ = audit.Append(" + arborImp + ".AuditEvent.FromContext(ctx, " +
+					QuoteLinStr(r.auditAction) + ", " + QuoteLinStr(r.moduleName) + ", " +
+					QuoteLinStr(r.path) + ", outcome, " + QuoteLinStr(r.handlerName) + "))\n")
+				sb.Append("\t\t\t}\n")
+				sb.Append("\t\t\tres\n")
+				sb.Append("\t\t},\n")
+			} else {
+				sb.Append("\t\t(ctx, body) => " + r.callExpr + "(ctx, body),\n")
+			}
+			sb.Append("\t)\n")
+			hi += 1
+		}
+
+		var wi: I64 = 0
+		for wi < wsRoutes.Len() {
+			let w = wsRoutes[wi]
+			let authExpr = if w.isPublic {
+				arborImp + ".EndpointAuthMode.Public(" + QuoteLinStr(w.publicReason) + ")"
+			} else {
+				arborImp + ".EndpointAuthMode.Policy(" + QuoteLinStr(w.policyName) + ")"
+			}
+			sb.Append("\ttry app.WsWithOptions(\n")
+			sb.Append("\t\t" + QuoteLinStr(w.path) + ",\n")
+			sb.Append("\t\t" + authExpr + ",\n")
+			sb.Append("\t\t" + arborImp + ".WsRouteOptions{\n")
+			sb.Append("\t\t\tsubprotocol: " + QuoteLinStr(w.subprotocol) + "\n")
+			sb.Append("\t\t\tmoduleName: " + QuoteLinStr(w.moduleName) + "\n")
+			sb.Append("\t\t},\n")
+			sb.Append("\t\t(sess, ev) => " + w.callExpr + "(sess, ev),\n")
+			sb.Append("\t)\n")
+			wi += 1
+		}
+
+		sb.Append("\t.Ok(.())\n")
+		sb.Append("}\n")
+
+		// Emit RegisterGeneratedMcpTools(srv, [controllers...]) when @McpTool handlers exist.
+		if emitMcp {
+			sb.Append("""
+
+				/// Registers all compile-time annotated `@McpTool` handlers on `srv` with zero reflection.
+
+				""")
+			sb.Append("pub fun RegisterGeneratedMcpTools(\n")
+			sb.Append("\tsrv: " + mcpImp + ".McpServer,\n")
+			var mci: I64 = 0
+			for mci < mcpControllers.Len() {
+				let cn = mcpControllers[mci]
+				sb.Append("\t" + ControllerParamName(cn) + ": " + cn + ",\n")
+				mci += 1
+			}
+			sb.Append(") -> Unit ! " + mcpImp + ".McpError {\n")
+			var ti: I64 = 0
+			for ti < mcpTools.Len() {
+				let mt = mcpTools[ti]
+				sb.Append("\ttry srv.RegisterTool(\n")
+				sb.Append("\t\t" + mcpImp + ".ToolDef{\n")
+				sb.Append("\t\t\tname: " + QuoteLinStr(mt.toolName) + "\n")
+				sb.Append("\t\t\tdescription: " + QuoteLinStr(mt.description) + "\n")
+				sb.Append("\t\t\tinputSchema: " + QuoteLinStr(mt.inputSchema) + "\n")
+				sb.Append("\t\t},\n")
+				sb.Append("\t\targs => " + mt.callExpr + "(args),\n")
+				sb.Append("\t)\n")
+				ti += 1
+			}
+			sb.Append("\t.Ok(.())\n")
+			sb.Append("}\n")
+		}
+
+		let outFile = if opts.outFile.Trim().Len() > 0 {
+			opts.outFile.Trim()
+		} else {
+			"arbor_routes.gen.lin"
+		}
+		out.AddFile(outFile, sb.Build())
+		out
+	}
+}

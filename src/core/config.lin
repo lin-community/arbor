@@ -1,0 +1,555 @@
+//! 4-layer external configuration (`defaults -> --config arbor.toml -> ARBOR__* env -> CLI flags`) and fail-fast `ValidateProd()`.
+
+import config
+import ip_trie
+import std.strings
+
+/// Runtime deployment environment.
+pub enum AppEnv {
+	Dev
+	Test
+	Staging
+	Prod
+}
+
+def AppEnv: Eq, ToString {
+	pub fun Eq(self, other: AppEnv) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Dev => "dev"
+			.Test => "test"
+			.Staging => "staging"
+			.Prod => "prod"
+		}
+	}
+}
+
+def AppEnv {
+	pub fun Parse(s: String) -> AppEnv ! ArborError {
+		let v = s.Trim().ToAsciiLower()
+		if v == "dev" || v == "development" {
+			return .Ok(.Dev)
+		}
+		if v == "test" {
+			return .Ok(.Test)
+		}
+		if v == "staging" || v == "stage" {
+			return .Ok(.Staging)
+		}
+		if v == "prod" || v == "production" {
+			return .Ok(.Prod)
+		}
+		.Err(ArborError.InvalidConfig("INVALID_ENV", "arbor: unsupported app.env '" + s + "'"))
+	}
+}
+
+/// Frontend delivery mode (`--ui html | api | spa`).
+pub enum UiMode {
+	Html
+	Api
+	Spa
+}
+
+def UiMode: Eq, ToString {
+	pub fun Eq(self, other: UiMode) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Html => "html"
+			.Api => "api"
+			.Spa => "spa"
+		}
+	}
+}
+
+def UiMode {
+	pub fun Parse(s: String) -> UiMode ! ArborError {
+		let v = s.Trim().ToAsciiLower()
+		if v == "html" {
+			return .Ok(.Html)
+		}
+		if v == "api" {
+			return .Ok(.Api)
+		}
+		if v == "spa" {
+			return .Ok(.Spa)
+		}
+		.Err(ArborError.InvalidConfig("INVALID_UI_MODE", "arbor: unsupported ui.mode '" + s + "'"))
+	}
+}
+
+/// Cryptographic profile selection (`standard | gm-tlcp | pqc-hybrid`).
+pub enum CryptoProfileKind {
+	Standard
+	GmTlcp
+	PqcHybrid
+}
+
+def CryptoProfileKind: Eq, ToString {
+	pub fun Eq(self, other: CryptoProfileKind) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Standard => "standard"
+			.GmTlcp => "gm-tlcp"
+			.PqcHybrid => "pqc-hybrid"
+		}
+	}
+}
+
+def CryptoProfileKind {
+	pub fun Parse(s: String) -> CryptoProfileKind ! ArborError {
+		let v = s.Trim().ToAsciiLower()
+		if v == "standard" {
+			return .Ok(.Standard)
+		}
+		if v == "gm-tlcp" || v == "gm_tlcp" {
+			return .Ok(.GmTlcp)
+		}
+		if v == "pqc-hybrid" || v == "pqc_hybrid" {
+			return .Ok(.PqcHybrid)
+		}
+		.Err(ArborError.InvalidConfig("INVALID_CRYPTO_PROFILE", "arbor: unsupported crypto.profile '" + s + "'"))
+	}
+}
+
+/// Database driver dialect switch (`lindb | postgres | mysql | sqlite`).
+pub enum DbDriverKind {
+	LinDb
+	Postgres
+	Mysql
+	Sqlite
+}
+
+def DbDriverKind: Eq, ToString {
+	pub fun Eq(self, other: DbDriverKind) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.LinDb => "lindb"
+			.Postgres => "postgres"
+			.Mysql => "mysql"
+			.Sqlite => "sqlite"
+		}
+	}
+}
+
+def DbDriverKind {
+	pub fun Parse(s: String) -> DbDriverKind ! ArborError {
+		let v = s.Trim().ToAsciiLower()
+		if v == "lindb" {
+			return .Ok(.LinDb)
+		}
+		if v == "postgres" || v == "postgresql" {
+			return .Ok(.Postgres)
+		}
+		if v == "mysql" {
+			return .Ok(.Mysql)
+		}
+		if v == "sqlite" {
+			return .Ok(.Sqlite)
+		}
+		.Err(ArborError.InvalidConfig("INVALID_DB_DRIVER", "arbor: unsupported database.driver '" + s + "'"))
+	}
+}
+
+/// Strictly typed external runtime configuration for `arbor` applications.
+///
+/// Runtime configuration MUST remain external (`--config arbor.toml` + `ARBOR__*` env + CLI flags)
+/// and MUST NEVER be `@Embed`-compiled into the application binary (`ARBOR006`).
+pub struct ArborConfig {
+	pub appName: String = "arbor-app"
+	pub env: AppEnv = .Dev
+	pub host: String = "127.0.0.1"
+	pub port: I64 = 8080
+	pub uiMode: UiMode = .Html
+	pub cryptoProfile: CryptoProfileKind = .Standard
+	pub dbDriver: DbDriverKind = .LinDb
+	pub dbUrl: String = "lindb://127.0.0.1:5432/app"
+	pub dbMaxOpen: I64 = 16
+	pub dbMaxIdle: I64 = 8
+	pub dbIdleTimeoutMs: I64 = 300000
+	pub dbMaxLifetimeMs: I64 = 1800000
+	pub dbAcquireTimeoutMs: I64 = 5000
+	pub jwtSecret: String = ""
+	pub accessTtlSec: I64 = 900
+	pub refreshTtlSec: I64 = 604800
+	pub cookieSecure: Bool = true
+	pub trustedProxies: List[String] = ["127.0.0.1/32", "::1/128"]
+	pub allowedOrigins: List[String] = []
+	pub maxQueriesPerRequest: I64 = 30
+	pub slowQueryMs: I64 = 200
+	pub shutdownTimeoutSec: I64 = 30
+	/// Soft GC memory limit in bytes (`0` = inherit `LIN_MEMLIMIT` / runtime default).
+	pub memoryLimitBytes: I64 = 0
+	pub auditRetentionDays: I64 = 180
+	pub storeBackend: String = "memory"
+	pub apiDocsEnabledInProd: Bool = false
+	pub apiDocsRequireAdmin: Bool = true
+	pub configSourcePath: String = ""
+	pub embeddedConfigDetected: Bool = false
+}
+
+def ArborConfig {
+	/// Returns secure development defaults.
+	pub fun Default() -> ArborConfig {
+		ArborConfig{}
+	}
+
+	/// Loads 4-layer configuration:
+	/// 1. Built-in safe defaults
+	/// 2. Optional external `arbor.toml` text (`tomlSrc`)
+	/// 3. `ARBOR__*` environment variables (`envMap`, `__` maps to dotted keys)
+	/// 4. Explicit CLI flag overrides (`cliOverrides`, dotted keys e.g. `"server.port"`)
+	pub fun Load(
+		tomlSrc: ?String,
+		envMap: Map[String, String],
+		cliOverrides: Map[String, String],
+	) -> ArborConfig ! ArborError {
+		var b = config.ConfigBuilder.New().MarkSecret("auth.jwt_secret").MarkSecret("database.url")
+		b = try MapConfigErr(b.AddDefaultStr("app.name", "arbor-app"))
+		b = try MapConfigErr(b.AddDefaultStr("app.env", "dev"))
+		b = try MapConfigErr(b.AddDefaultStr("server.host", "127.0.0.1"))
+		b = try MapConfigErr(b.AddDefaultI64("server.port", 8080))
+		b = try MapConfigErr(b.AddDefaultStr("ui.mode", "html"))
+		b = try MapConfigErr(b.AddDefaultStr("crypto.profile", "standard"))
+		b = try MapConfigErr(b.AddDefaultStr("database.driver", "lindb"))
+		b = try MapConfigErr(b.AddDefaultStr("database.url", "lindb://127.0.0.1:5432/app"))
+		b = try MapConfigErr(b.AddDefaultI64("database.max_open", 16))
+		b = try MapConfigErr(b.AddDefaultI64("database.max_idle", 8))
+		b = try MapConfigErr(b.AddDefaultI64("database.idle_timeout_ms", 300000))
+		b = try MapConfigErr(b.AddDefaultI64("database.max_lifetime_ms", 1800000))
+		b = try MapConfigErr(b.AddDefaultI64("database.acquire_timeout_ms", 5000))
+		b = try MapConfigErr(b.AddDefaultStr("auth.jwt_secret", ""))
+		b = try MapConfigErr(b.AddDefaultI64("auth.access_ttl_sec", 900))
+		b = try MapConfigErr(b.AddDefaultI64("auth.refresh_ttl_sec", 604800))
+		b = try MapConfigErr(b.AddDefaultBool("auth.cookie_secure", true))
+		b = try MapConfigErr(b.AddDefaultStr("security.trusted_proxies", "127.0.0.1/32,::1/128"))
+		b = try MapConfigErr(b.AddDefaultStr("security.allowed_origins", ""))
+		b = try MapConfigErr(b.AddDefaultI64("database.max_queries_per_request", 30))
+		b = try MapConfigErr(b.AddDefaultI64("database.slow_query_ms", 200))
+		b = try MapConfigErr(b.AddDefaultI64("server.shutdown_timeout_sec", 30))
+		b = try MapConfigErr(b.AddDefaultStr("server.memory_limit", ""))
+		b = try MapConfigErr(b.AddDefaultI64("audit.retention_days", 180))
+		b = try MapConfigErr(b.AddDefaultStr("store.backend", "memory"))
+		b = try MapConfigErr(b.AddDefaultBool("docs.enabled_in_prod", false))
+		b = try MapConfigErr(b.AddDefaultBool("docs.require_admin", true))
+
+		if let .Some(src) = tomlSrc {
+			if src.Trim().Len() > 0 {
+				b = b.AddToml(src)
+			}
+		}
+		if envMap.Len() > 0 {
+			b = b.AddEnvMap("ARBOR__", "__", envMap)
+		}
+		for k in cliOverrides.Keys() {
+			if let .Some(v) = cliOverrides.Get(k) {
+				b = b.AddOverrideStr(k, v)
+			}
+		}
+
+		let cfg = match b.Build() {
+			.Ok(c) => c
+			.Err(e) => {
+				return .Err(ArborError.InvalidConfig("CONFIG_BUILD_FAILED", "arbor: config load failed: " + e.ToString()))
+			}
+		}
+		ArborConfig.FromLayeredConfig(cfg)
+	}
+
+	/// Extracts strongly-typed `ArborConfig` from a built `config.Config`.
+	pub fun FromLayeredConfig(cfg: config.Config) -> ArborConfig ! ArborError {
+		let env = try AppEnv.Parse(cfg.GetStringOr("app.env", "dev"))
+		let uiMode = try UiMode.Parse(cfg.GetStringOr("ui.mode", "html"))
+		let cryptoProfile = try CryptoProfileKind.Parse(cfg.GetStringOr("crypto.profile", "standard"))
+		let dbDriver = try DbDriverKind.Parse(cfg.GetStringOr("database.driver", "lindb"))
+
+		let port = ParseConfigI64(cfg, "server.port", 8080)
+		let maxOpen = ParseConfigI64(cfg, "database.max_open", 16)
+		let maxIdle = ParseConfigI64(cfg, "database.max_idle", 8)
+		let idleTimeoutMs = ParseConfigI64(cfg, "database.idle_timeout_ms", 300000)
+		let maxLifetimeMs = ParseConfigI64(cfg, "database.max_lifetime_ms", 1800000)
+		let acquireTimeoutMs = ParseConfigI64(cfg, "database.acquire_timeout_ms", 5000)
+		let accessTtlSec = ParseConfigI64(cfg, "auth.access_ttl_sec", 900)
+		let refreshTtlSec = ParseConfigI64(cfg, "auth.refresh_ttl_sec", 604800)
+		let cookieSecure = ParseConfigBool(cfg, "auth.cookie_secure", true)
+		let maxQueries = ParseConfigI64(cfg, "database.max_queries_per_request", 30)
+		let slowQueryMs = ParseConfigI64(cfg, "database.slow_query_ms", 200)
+		let shutdownSec = ParseConfigI64(cfg, "server.shutdown_timeout_sec", 30)
+		let memLimitRaw = cfg.GetStringOr("server.memory_limit", "").Trim()
+		let memLimitBytes = if memLimitRaw.Len() > 0 {
+			try ParseMemoryLimitBytes(memLimitRaw)
+		} else {
+			0
+		}
+		let auditDays = ParseConfigI64(cfg, "audit.retention_days", 180)
+		let apiDocsEnabledInProd = ParseConfigBool(cfg, "docs.enabled_in_prod", false)
+		let apiDocsRequireAdmin = ParseConfigBool(cfg, "docs.require_admin", true)
+
+		let proxies = SplitCsvTrimmed(cfg.GetStringOr("security.trusted_proxies", "127.0.0.1/32,::1/128"))
+		let origins = SplitCsvTrimmed(cfg.GetStringOr("security.allowed_origins", ""))
+
+		.Ok(ArborConfig{
+			appName: cfg.GetStringOr("app.name", "arbor-app")
+			env: env
+			host: cfg.GetStringOr("server.host", "127.0.0.1")
+			port: port
+			uiMode: uiMode
+			cryptoProfile: cryptoProfile
+			dbDriver: dbDriver
+			dbUrl: cfg.GetStringOr("database.url", "lindb://127.0.0.1:5432/app")
+			dbMaxOpen: maxOpen
+			dbMaxIdle: maxIdle
+			dbIdleTimeoutMs: idleTimeoutMs
+			dbMaxLifetimeMs: maxLifetimeMs
+			dbAcquireTimeoutMs: acquireTimeoutMs
+			jwtSecret: cfg.GetStringOr("auth.jwt_secret", "")
+			accessTtlSec: accessTtlSec
+			refreshTtlSec: refreshTtlSec
+			cookieSecure: cookieSecure
+			trustedProxies: proxies
+			allowedOrigins: origins
+			maxQueriesPerRequest: maxQueries
+			slowQueryMs: slowQueryMs
+			shutdownTimeoutSec: shutdownSec
+			memoryLimitBytes: memLimitBytes
+			auditRetentionDays: auditDays
+			storeBackend: cfg.GetStringOr("store.backend", "memory")
+			apiDocsEnabledInProd: apiDocsEnabledInProd
+			apiDocsRequireAdmin: apiDocsRequireAdmin
+		})
+	}
+
+	/// Validates baseline structural invariants in all environments.
+	pub fun ValidateBase(self) -> Unit ! ArborError {
+		if self.embeddedConfigDetected {
+			return .Err(ArborError.InvalidConfig(
+				"ARBOR006",
+				"arbor: runtime arbor.toml MUST be external and MUST NEVER be @Embed-compiled into the binary",
+			))
+		}
+		if self.port <= 0 || self.port > 65535 {
+			return .Err(ArborError.InvalidConfig("INVALID_PORT", "arbor: server.port must be in 1..65535"))
+		}
+		if self.dbMaxOpen <= 0 || self.dbMaxOpen > 4096 {
+			return .Err(ArborError.InvalidConfig("INVALID_POOL", "arbor: database.max_open must be in 1..4096"))
+		}
+		if self.dbMaxIdle < 0 || self.dbMaxIdle > self.dbMaxOpen {
+			return .Err(ArborError.InvalidConfig("INVALID_POOL", "arbor: database.max_idle must be in 0..max_open"))
+		}
+		if self.dbIdleTimeoutMs < 0 || self.dbMaxLifetimeMs < 0 || self.dbAcquireTimeoutMs < 0 {
+			return .Err(ArborError.InvalidConfig("INVALID_POOL", "arbor: database pool timeouts must be non-negative"))
+		}
+		if self.accessTtlSec <= 0 || self.refreshTtlSec <= self.accessTtlSec {
+			return .Err(ArborError.InvalidConfig("INVALID_AUTH_TTL", "arbor: refresh_ttl_sec must exceed positive access_ttl_sec"))
+		}
+		if self.maxQueriesPerRequest <= 0 {
+			return .Err(ArborError.InvalidConfig("INVALID_N1_LIMIT", "arbor: max_queries_per_request must be positive"))
+		}
+		if self.shutdownTimeoutSec <= 0 {
+			return .Err(ArborError.InvalidConfig("INVALID_SHUTDOWN", "arbor: shutdown_timeout_sec must be positive"))
+		}
+		if self.memoryLimitBytes < 0 {
+			return .Err(ArborError.InvalidConfig("INVALID_MEMORY_LIMIT", "arbor: server.memory_limit must be >= 0"))
+		}
+		var i: I64 = 0
+		for i < self.trustedProxies.Len() {
+			let cidr = self.trustedProxies[i]
+			if let .Err(e) = ip_trie.IpPrefix.Parse(cidr) {
+				return .Err(ArborError.InvalidConfig(
+					"INVALID_PROXY_CIDR",
+					"arbor: invalid trusted_proxies CIDR '" + cidr + "': " + e.ToString(),
+				))
+			}
+			i += 1
+		}
+		.Ok(.())
+	}
+
+	/// Strict fail-fast validation executed before binding sockets in production (`AppEnv.Prod`).
+	pub fun ValidateProd(self) -> Unit ! ArborError {
+		try self.ValidateBase()
+		if !IsStrongSecret(self.jwtSecret) {
+			return .Err(ArborError.InvalidConfig(
+				"WEAK_SECRET",
+				"arbor: production auth.jwt_secret must be >= 32 bytes with high entropy and must not use weak defaults",
+			))
+		}
+		if !self.cookieSecure {
+			return .Err(ArborError.InvalidConfig("INSECURE_COOKIE", "arbor: production auth.cookie_secure must be true"))
+		}
+		if self.auditRetentionDays < 180 {
+			return .Err(ArborError.InvalidConfig(
+				"AUDIT_RETENTION_TOO_SHORT",
+				"arbor: production audit.retention_days must be >= 180 (MLPS3 baseline)",
+			))
+		}
+		if self.accessTtlSec > 3600 {
+			return .Err(ArborError.InvalidConfig(
+				"ACCESS_TTL_TOO_LONG",
+				"arbor: production auth.access_ttl_sec must be <= 3600s for stateless tokens",
+			))
+		}
+		var i: I64 = 0
+		for i < self.trustedProxies.Len() {
+			let c = self.trustedProxies[i]
+			if c == "0.0.0.0/0" || c == "::/0" || c == "*" {
+				return .Err(ArborError.InvalidConfig(
+					"WILDCARD_TRUSTED_PROXY",
+					"arbor: production trusted_proxies must not trust 0.0.0.0/0 or ::/0",
+				))
+			}
+			i += 1
+		}
+		var j: I64 = 0
+		for j < self.allowedOrigins.Len() {
+			if self.allowedOrigins[j] == "*" {
+				return .Err(ArborError.InvalidConfig(
+					"WILDCARD_CORS_ORIGIN",
+					"arbor: production security.allowed_origins must not contain wildcard '*'",
+				))
+			}
+			j += 1
+		}
+		.Ok(.())
+	}
+
+	/// Returns a secret-redacted diagnostic summary safe for structured startup logs.
+	pub fun RedactedSummary(self) -> String {
+		let secretStatus = if self.jwtSecret.Len() > 0 {
+			"[REDACTED]"
+		} else {
+			"[UNSET]"
+		}
+		"app=" + self.appName + " env=" + self.env.ToString() + " addr=" + self.host + ":" +
+			self.port.ToString() + " ui=" + self.uiMode.ToString() + " crypto=" +
+			self.cryptoProfile.ToString() + " db=" + self.dbDriver.ToString() + " pool=" +
+			self.dbMaxOpen.ToString() + "/" + self.dbMaxIdle.ToString() + " jwt_secret=" +
+			secretStatus
+	}
+}
+
+fun MapConfigErr(res: config.ConfigBuilder ! config.ConfigError) -> config.ConfigBuilder ! ArborError {
+	match res {
+		.Ok(b) => .Ok(b)
+		.Err(e) => .Err(ArborError.InvalidConfig("CONFIG_DEFAULT_ERR", e.ToString()))
+	}
+}
+
+fun ParseConfigI64(cfg: config.Config, path: String, fallback: I64) -> I64 {
+	if let .Some(v) = cfg.GetI64(path) {
+		return v
+	}
+	if let .Some(s) = cfg.GetString(path) {
+		if let .Ok(n) = ParseI64Strict(s.Trim()) {
+			return n
+		}
+	}
+	fallback
+}
+
+fun ParseConfigBool(cfg: config.Config, path: String, fallback: Bool) -> Bool {
+	if let .Some(v) = cfg.GetBool(path) {
+		return v
+	}
+	if let .Some(s) = cfg.GetString(path) {
+		let lower = s.Trim().ToAsciiLower()
+		if lower == "true" || lower == "1" {
+			return true
+		}
+		if lower == "false" || lower == "0" {
+			return false
+		}
+	}
+	fallback
+}
+
+internal fun ParseI64Strict(s: String) -> I64 ! ArborError {
+	let bs = s.Bytes()
+	if bs.Len() == 0 {
+		return .Err(ArborError.BadRequest("INVALID_INT", "empty integer"))
+	}
+	var neg = false
+	var i: I64 = 0
+	if bs[0] == b'-' {
+		neg = true
+		i = 1
+		if bs.Len() == 1 {
+			return .Err(ArborError.BadRequest("INVALID_INT", "invalid integer"))
+		}
+	}
+	var acc: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b < b'0' || b > b'9' {
+			return .Err(ArborError.BadRequest("INVALID_INT", "invalid digit"))
+		}
+		let d = (b - b'0') as I64
+		if acc > (9223372036854775807 - d) / 10 {
+			return .Err(ArborError.BadRequest("INVALID_INT", "integer overflow"))
+		}
+		acc = acc * 10 + d
+		i += 1
+	}
+	.Ok(if neg { -acc } else { acc })
+}
+
+fun SplitCsvTrimmed(s: String) -> List[String] {
+	let out: List[String] = []
+	let trimmed = s.Trim()
+	if trimmed.Len() == 0 {
+		return out
+	}
+	let parts = trimmed.Split(",")
+	var i: I64 = 0
+	for i < parts.Len() {
+		let item = parts[i].Trim()
+		if item.Len() > 0 {
+			out.Push(item)
+		}
+		i += 1
+	}
+	out
+}
+
+/// Checks secret length (>= 32 bytes), rejects weak defaults, and enforces >= 12 distinct byte values.
+pub fun IsStrongSecret(secret: String) -> Bool {
+	let bs = secret.Bytes()
+	if bs.Len() < 32 {
+		return false
+	}
+	let lower = secret.ToAsciiLower()
+	if lower.Contains("changeme") || lower.Contains("dev-secret") ||
+			lower.Contains("default-secret") || lower.Contains("12345678") ||
+			lower.Contains("password") {
+		return false
+	}
+	// Count distinct byte values without allocating a large set.
+	var seenCount: I64 = 0
+	let seen = List[Bool].WithCapacity(256)
+	var k: I64 = 0
+	for k < 256 {
+		seen.Push(false)
+		k += 1
+	}
+	var i: I64 = 0
+	for i < bs.Len() {
+		let idx = bs[i] as I64
+		if !seen[idx] {
+			seen.Set(idx, true)
+			seenCount += 1
+		}
+		i += 1
+	}
+	seenCount >= 12
+}

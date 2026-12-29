@@ -1,0 +1,11 @@
+//! Non-GC soft memory limit fallback stubs (`!BuildTarget.HAS_GC`).
+
+@file:When(!BuildTarget.HAS_GC)
+
+internal fun RuntimeSetMemoryLimit(_limit: I64) -> I64 {
+	MEMORY_LIMIT_UNLIMITED
+}
+
+internal fun RuntimeSupportsMemoryLimit() -> Bool {
+	false
+}

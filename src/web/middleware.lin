@@ -1,0 +1,152 @@
+//! Explicit zero-magic cross-cutting middlewares (`RequestTimingMiddleware`, `CorsMiddleware`,
+//! `AccessLogMiddleware`) composable via `app.Use(mw)` and `group.Use(mw)`.
+//!
+//! Replaces runtime reflection / AOP proxy magic with explicit, statically typed onion pipelines.
+
+import std.strings
+import std.time
+import arbor.core as tcore
+
+/// Configuration for `CorsMiddleware`.
+pub struct CorsConfig {
+	pub allowedOrigins: List[String] = []
+	pub allowedMethods: String = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+	pub allowedHeaders: String = "Authorization, Content-Type, Idempotency-Key, X-CSRF-Token, X-Trace-Id, X-Platform, X-Client-Version"
+	pub exposeHeaders: String = "X-Trace-Id, X-Response-Time-Ms"
+	pub allowCredentials: Bool = false
+	pub maxAgeSec: I64 = 600
+}
+
+def CorsConfig {
+	/// Returns secure default CORS settings (deny-by-default empty origin allowlist, `allowCredentials = false`).
+	pub fun Default() -> CorsConfig {
+		CorsConfig{}
+	}
+}
+
+/// Stamps `X-Response-Time-Ms` (monotonic duration) and `X-Trace-Id` onto every response.
+pub fun RequestTimingMiddleware() -> ArborMiddleware {
+	(next: ArborHandler) => {
+		(ctx: dyn tcore.RequestContext, body: String) => {
+			let started = time.Instant.Now()
+			let resp = try next(ctx, body)
+			let elapsedMs = started.Elapsed().AsMillis()
+			let out = resp.WithHeader("X-Response-Time-Ms", elapsedMs.ToString())
+				.WithHeader("X-Trace-Id", ctx.TraceId())
+			.Ok(out)
+		}
+	}
+}
+
+/// Applies explicit CORS headers for origins matching `cfg.allowedOrigins` (`Vary: Origin`).
+///
+/// Fail-closed security invariant: wildcard `"*"` is NEVER reflected when `allowCredentials == true`.
+pub fun CorsMiddleware(cfg: CorsConfig) -> ArborMiddleware {
+	(next: ArborHandler) => {
+		(ctx: dyn tcore.RequestContext, body: String) => {
+			let resp = try next(ctx, body)
+			let originOpt = ctx.Header("Origin")
+			let origin = match originOpt {
+				.Some(o) => o.Trim()
+				.None => return .Ok(resp)
+			}
+			if origin.Len() == 0 {
+				return .Ok(resp)
+			}
+			var matchedOrigin = ""
+			var i: I64 = 0
+			for i < cfg.allowedOrigins.Len() {
+				let rule = cfg.allowedOrigins[i].Trim()
+				if rule == "*" && !cfg.allowCredentials {
+					matchedOrigin = "*"
+					break
+				}
+				if rule == origin {
+					matchedOrigin = origin
+					break
+				}
+				i += 1
+			}
+			if matchedOrigin.Len() == 0 {
+				return .Ok(resp)
+			}
+			var out = resp.WithHeader("Access-Control-Allow-Origin", matchedOrigin)
+			if matchedOrigin != "*" {
+				let existingVary = out.headers.Get("Vary") ?? ""
+				if existingVary.Len() == 0 {
+					out = out.WithHeader("Vary", "Origin")
+				} else if !existingVary.ToAsciiLower().Contains("origin") {
+					out = out.WithHeader("Vary", existingVary + ", Origin")
+				}
+			}
+			if cfg.allowedMethods.Len() > 0 {
+				out = out.WithHeader("Access-Control-Allow-Methods", cfg.allowedMethods)
+			}
+			if cfg.allowedHeaders.Len() > 0 {
+				out = out.WithHeader("Access-Control-Allow-Headers", cfg.allowedHeaders)
+			}
+			if cfg.exposeHeaders.Len() > 0 {
+				out = out.WithHeader("Access-Control-Expose-Headers", cfg.exposeHeaders)
+			}
+			if cfg.allowCredentials && matchedOrigin != "*" {
+				out = out.WithHeader("Access-Control-Allow-Credentials", "true")
+			}
+			if cfg.maxAgeSec > 0 {
+				out = out.WithHeader("Access-Control-Max-Age", cfg.maxAgeSec.ToString())
+			}
+			.Ok(out)
+		}
+	}
+}
+
+/// Emits one structured, automatically redacted NDJSON `AccessLogEntry` per request on `logger`'s `access` channel.
+pub fun AccessLogMiddleware(logger: tcore.ArborLogger, methodLabel: String, pathLabel: String) -> ArborMiddleware {
+	(next: ArborHandler) => {
+		(ctx: dyn tcore.RequestContext, body: String) => {
+			let started = time.Instant.Now()
+			let res = next(ctx, body)
+			let elapsedMs = started.Elapsed().AsMillis()
+			let cm = ctx.ClientMeta()
+			let subj = match ctx.Actor() {
+				.Some(p) => p.subjectId
+				.None => "anonymous"
+			}
+			match res {
+				.Ok(resp) => {
+					_ = logger.LogAccess(tcore.AccessLogEntry{
+						traceId: ctx.TraceId()
+						tenantId: ctx.TenantId()
+						subjectId: subj
+						platform: cm.platform.ToString()
+						clientVer: cm.clientVersion
+						clientIp: ctx.ClientIp()
+						method: methodLabel
+						path: pathLabel
+						status: resp.status
+						latencyMs: elapsedMs
+						bytesOut: resp.body.Len()
+						errorCode: ""
+					})
+					.Ok(resp)
+				}
+				.Err(err) => {
+					_ = logger.LogAccess(tcore.AccessLogEntry{
+						traceId: ctx.TraceId()
+						tenantId: ctx.TenantId()
+						subjectId: subj
+						platform: cm.platform.ToString()
+						clientVer: cm.clientVersion
+						clientIp: ctx.ClientIp()
+						method: methodLabel
+						path: pathLabel
+						status: err.kind.HttpStatus()
+						latencyMs: elapsedMs
+						bytesOut: 0
+						errorCode: err.code
+					})
+					.Err(err)
+				}
+			}
+		}
+	}
+}

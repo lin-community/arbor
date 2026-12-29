@@ -1,0 +1,409 @@
+//! Compiled segment-trie / radix router backing dynamic `:param`, `{param}`, and `*wildcard` routes
+//! with strict priority (`static > :param > *wildcard`), registration-time conflict detection,
+//! backtracking, and RFC 9110 `405 Method Not Allowed` (`Allow:`) method collection.
+
+import std.strings
+import arbor.core as tcore
+
+enum SegmentKind {
+	Literal
+	Param
+	Wildcard
+}
+
+struct CompiledSegment {
+	kind: SegmentKind
+	text: String
+}
+
+/// Trie node representing one URL path segment in `ArborApp`'s dynamic router.
+internal struct RouteTrieNode {
+	staticChildren: Map[String, ^RouteTrieNode]
+	paramChild: ?^RouteTrieNode
+	paramName: String
+	wildcardChild: ?^RouteTrieNode
+	wildcardName: String
+	handlers: Map[String, ArborHandler]
+}
+
+internal fun NewRouteTrieNode() -> ^RouteTrieNode {
+	box RouteTrieNode{
+		staticChildren: Map[String, ^RouteTrieNode].New()
+		paramChild: .None
+		paramName: ""
+		wildcardChild: .None
+		wildcardName: ""
+		handlers: Map[String, ArborHandler].New()
+	}
+}
+
+fun IsValidRouteParamIdent(name: String) -> Bool {
+	let bs = name.Bytes()
+	if bs.Len() == 0 || bs.Len() > 64 {
+		return false
+	}
+	let first = bs[0]
+	let okFirst = (first >= b'a' && first <= b'z') || (first >= b'A' && first <= b'Z') || first == b'_'
+	if !okFirst {
+		return false
+	}
+	var i: I64 = 1
+	for i < bs.Len() {
+		let b = bs[i]
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
+		if !ok {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+/// Splits a normalized path (starting with `/`) into non-root path segments.
+/// `"/"` returns an empty list `[]`; `"/a/b"` returns `["a", "b"]`.
+fun SplitRouteSegments(path: String) -> List[String] {
+	let trimmed = if path.StartsWith("/") {
+		path.Slice(1, path.Len())
+	} else {
+		path
+	}
+	if trimmed.Len() == 0 {
+		return []
+	}
+	trimmed.Split("/")
+}
+
+/// Compiles `path` into typed segments. Returns `.Ok(.None)` for pure static paths (served by O(1) maps)
+/// or `.Ok(.Some(segs))` when `:param`, `{param}`, or `*wildcard` segments are present.
+internal fun CompileDynamicRoutePattern(path: String) -> ?List[CompiledSegment] ! tcore.ArborError {
+	if !path.Contains(":") && !path.Contains("{") && !path.Contains("*") {
+		return .Ok(.None)
+	}
+	let parts = SplitRouteSegments(path)
+	let segs = List[CompiledSegment].WithCapacity(parts.Len())
+	let seenParams = Map[String, Bool].New()
+	var hasDynamic = false
+	var i: I64 = 0
+	for i < parts.Len() {
+		let p = parts[i]
+		if p.StartsWith("*") {
+			if i != parts.Len() - 1 {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"INVALID_ROUTE_WILDCARD",
+					"arbor: wildcard segment '" + p + "' must be the final segment in route " + path,
+				))
+			}
+			let name = p.Slice(1, p.Len())
+			if !IsValidRouteParamIdent(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"INVALID_ROUTE_WILDCARD",
+					"arbor: invalid wildcard parameter '*" + name + "' in route " + path,
+				))
+			}
+			if seenParams.Has(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"DUPLICATE_ROUTE_PARAM",
+					"arbor: duplicate route parameter '" + name + "' in route " + path,
+				))
+			}
+			seenParams.Set(name, true)
+			segs.Push(CompiledSegment{ kind: .Wildcard; text: name })
+			hasDynamic = true
+		} else if p.StartsWith(":") {
+			let name = p.Slice(1, p.Len())
+			if !IsValidRouteParamIdent(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"INVALID_ROUTE_PARAM",
+					"arbor: invalid path parameter ':" + name + "' in route " + path,
+				))
+			}
+			if seenParams.Has(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"DUPLICATE_ROUTE_PARAM",
+					"arbor: duplicate route parameter '" + name + "' in route " + path,
+				))
+			}
+			seenParams.Set(name, true)
+			segs.Push(CompiledSegment{ kind: .Param; text: name })
+			hasDynamic = true
+		} else if p.StartsWith("{") && p.EndsWith("}") && p.Len() >= 2 {
+			let name = p.Slice(1, p.Len() - 1)
+			if !IsValidRouteParamIdent(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"INVALID_ROUTE_PARAM",
+					"arbor: invalid path parameter '{" + name + "}' in route " + path,
+				))
+			}
+			if seenParams.Has(name) {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"DUPLICATE_ROUTE_PARAM",
+					"arbor: duplicate route parameter '" + name + "' in route " + path,
+				))
+			}
+			seenParams.Set(name, true)
+			segs.Push(CompiledSegment{ kind: .Param; text: name })
+			hasDynamic = true
+		} else {
+			segs.Push(CompiledSegment{ kind: .Literal; text: p })
+		}
+		i += 1
+	}
+	if !hasDynamic {
+		return .Ok(.None)
+	}
+	.Ok(.Some(segs))
+}
+
+/// Inserts a compiled dynamic route into `root` with fail-closed conflict detection:
+/// rejects overlapping `:param` names at the same depth, conflicting `*wildcard` names,
+/// and duplicate method registrations on the same route node.
+internal fun InsertRouteTrie(
+	root: ^RouteTrieNode,
+	method: String,
+	pattern: String,
+	segs: List[CompiledSegment],
+	handler: ArborHandler,
+) -> Unit ! tcore.ArborError {
+	// First pass: validate zero parameter-name conflicts before mutating the trie (atomic fail-closed).
+	var probe = root
+	var pi: I64 = 0
+	for pi < segs.Len() {
+		let seg = segs[pi]
+		match seg.kind {
+			.Literal => {
+				match (*probe).staticChildren.Get(seg.text) {
+					.Some(child) => {
+						probe = child
+					}
+					.None => break
+				}
+			}
+			.Param => {
+				match (*probe).paramChild {
+					.Some(child) => {
+						if (*probe).paramName != seg.text {
+							return .Err(tcore.ArborError.Conflict(
+								"ROUTE_CONFLICT",
+								"arbor: ambiguous route parameter ':" + seg.text +
+									"' conflicts with existing ':" + (*probe).paramName + "' in " +
+									pattern,
+							))
+						}
+						probe = child
+					}
+					.None => break
+				}
+			}
+			.Wildcard => {
+				match (*probe).wildcardChild {
+					.Some(child) => {
+						if (*probe).wildcardName != seg.text {
+							return .Err(tcore.ArborError.Conflict(
+								"ROUTE_CONFLICT",
+								"arbor: ambiguous wildcard parameter '*" + seg.text +
+									"' conflicts with existing '*" + (*probe).wildcardName +
+									"' in " + pattern,
+							))
+						}
+						probe = child
+					}
+					.None => break
+				}
+			}
+		}
+		pi += 1
+	}
+	if pi == segs.Len() && (*probe).handlers.Has(method) {
+		return .Err(tcore.ArborError.Conflict("DUPLICATE_ROUTE", "arbor: duplicate route " + method + " " + pattern))
+	}
+
+	// Second pass: commit trie nodes and leaf handler.
+	var cur = root
+	var i: I64 = 0
+	for i < segs.Len() {
+		let seg = segs[i]
+		match seg.kind {
+			.Literal => {
+				match (*cur).staticChildren.Get(seg.text) {
+					.Some(child) => {
+						cur = child
+					}
+					.None => {
+						let child = NewRouteTrieNode()
+						(*cur).staticChildren.Set(seg.text, child)
+						cur = child
+					}
+				}
+			}
+			.Param => {
+				match (*cur).paramChild {
+					.Some(child) => {
+						cur = child
+					}
+					.None => {
+						let child = NewRouteTrieNode()
+						(*cur).paramName = seg.text
+						(*cur).paramChild = .Some(child)
+						cur = child
+					}
+				}
+			}
+			.Wildcard => {
+				match (*cur).wildcardChild {
+					.Some(child) => {
+						cur = child
+					}
+					.None => {
+						let child = NewRouteTrieNode()
+						(*cur).wildcardName = seg.text
+						(*cur).wildcardChild = .Some(child)
+						cur = child
+					}
+				}
+			}
+		}
+		i += 1
+	}
+	(*cur).handlers.Set(method, handler)
+	.Ok(.())
+}
+
+/// Matches `cleanPath` against `root` for `method` with strict `static > :param > *wildcard` priority
+/// and backtracking across overlapping branches.
+internal fun MatchRouteTrie(
+	root: ^RouteTrieNode,
+	method: String,
+	cleanPath: String,
+) -> ?struct(ArborHandler, Map[String, String]) {
+	let parts = SplitRouteSegments(cleanPath)
+	let params = Map[String, String].New()
+	match MatchRouteTrieRec(root, method, parts, 0, params) {
+		.Some(h) => .Some(.(h, params))
+		.None => .None
+	}
+}
+
+fun MatchRouteTrieRec(
+	node: ^RouteTrieNode,
+	method: String,
+	parts: List[String],
+	idx: I64,
+	params: Map[String, String],
+) -> ?ArborHandler {
+	if idx == parts.Len() {
+		return (*node).handlers.Get(method)
+	}
+	let seg = parts[idx]
+
+	// 1. Highest priority: exact static child match.
+	if let .Some(sc) = (*node).staticChildren.Get(seg) {
+		if let .Some(h) = MatchRouteTrieRec(sc, method, parts, idx + 1, params) {
+			return .Some(h)
+		}
+	}
+
+	// 2. Second priority: single-segment `:param` child (requires non-empty segment).
+	if seg.Len() > 0 {
+		if let .Some(pc) = (*node).paramChild {
+			let pName = (*node).paramName
+			let decoded = tcore.DecodeQueryComponent(seg, false)
+			params.Set(pName, decoded)
+			if let .Some(h) = MatchRouteTrieRec(pc, method, parts, idx + 1, params) {
+				return .Some(h)
+			}
+			_ = params.Delete(pName)
+		}
+	}
+
+	// 3. Lowest priority: `*wildcard` catch-all consuming all remaining segments (`parts[idx..]`).
+	if let .Some(wc) = (*node).wildcardChild {
+		if let .Some(h) = (*wc).handlers.Get(method) {
+			let sb = StringBuilder.WithCapacity(32)
+			var k = idx
+			for k < parts.Len() {
+				if k > idx {
+					sb.AppendByte(b'/')
+				}
+				sb.Append(tcore.DecodeQueryComponent(parts[k], false))
+				k += 1
+			}
+			params.Set((*node).wildcardName, sb.Build())
+			return .Some(h)
+		}
+	}
+
+	.None
+}
+
+/// Collects all HTTP methods registered on any trie path matching `cleanPath` (for RFC 9110 `405 Allow`).
+internal fun CollectTrieAllowedMethods(root: ^RouteTrieNode, cleanPath: String, out: Map[String, Bool]) {
+	let parts = SplitRouteSegments(cleanPath)
+	CollectTrieMethodsRec(root, parts, 0, out)
+}
+
+fun CollectTrieMethodsRec(node: ^RouteTrieNode, parts: List[String], idx: I64, out: Map[String, Bool]) {
+	if idx == parts.Len() {
+		for m in (*node).handlers.Keys() {
+			out.Set(m, true)
+			if m == "GET" {
+				out.Set("HEAD", true)
+			}
+		}
+		return
+	}
+	let seg = parts[idx]
+	if let .Some(sc) = (*node).staticChildren.Get(seg) {
+		CollectTrieMethodsRec(sc, parts, idx + 1, out)
+	}
+	if seg.Len() > 0 {
+		if let .Some(pc) = (*node).paramChild {
+			CollectTrieMethodsRec(pc, parts, idx + 1, out)
+		}
+	}
+	if let .Some(wc) = (*node).wildcardChild {
+		for m in (*wc).handlers.Keys() {
+			out.Set(m, true)
+			if m == "GET" {
+				out.Set("HEAD", true)
+			}
+		}
+	}
+}
+
+/// Formats an allow-method set into a deterministic sorted RFC 9110 `Allow` header value (e.g. `"GET, HEAD, POST"`).
+internal fun FormatAllowedMethodsHeader(methods: Map[String, Bool]) -> String {
+	let order = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+	let sb = StringBuilder.WithCapacity(48)
+	var first = true
+	var i: I64 = 0
+	for i < order.Len() {
+		let m = order[i]
+		if methods.Has(m) {
+			if !first {
+				sb.Append(", ")
+			}
+			first = false
+			sb.Append(m)
+		}
+		i += 1
+	}
+	for k in methods.Keys() {
+		var known = false
+		var j: I64 = 0
+		for j < order.Len() {
+			if order[j] == k {
+				known = true
+				break
+			}
+			j += 1
+		}
+		if !known {
+			if !first {
+				sb.Append(", ")
+			}
+			first = false
+			sb.Append(k)
+		}
+	}
+	sb.Build()
+}

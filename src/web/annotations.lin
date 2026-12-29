@@ -1,0 +1,81 @@
+//! Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, HTTP/WS routes,
+//! MCP tools, and fail-closed `ARBOR001` authorization contracts.
+//!
+//! Consumed at compile time by `arbor`'s `std.gen` Source Generator (`ArborGen.GenerateFromSnapshot`)
+//! to emit direct, zero-reflection `RegisterGeneratedRoutes` and `RegisterGeneratedMcpTools` code.
+
+/// Marks a `struct` (or standalone handler) with a shared URL `prefix` and OpenAPI `moduleName`.
+@Attribute(targets: [.Struct, .Func, .Method])
+pub struct Controller {
+	pub prefix: String = ""
+	pub moduleName: String = ""
+}
+
+/// Declares an HTTP `GET` route at `path` (joined with enclosing `@Controller.prefix`).
+@Attribute(targets: [.Func, .Method])
+pub struct Get {
+	pub path: String = "/"
+}
+
+/// Declares an HTTP `POST` route at `path` (joined with enclosing `@Controller.prefix`).
+@Attribute(targets: [.Func, .Method])
+pub struct Post {
+	pub path: String = "/"
+}
+
+/// Declares an HTTP `PUT` route at `path` (joined with enclosing `@Controller.prefix`).
+@Attribute(targets: [.Func, .Method])
+pub struct Put {
+	pub path: String = "/"
+}
+
+/// Declares an HTTP `PATCH` route at `path` (joined with enclosing `@Controller.prefix`).
+@Attribute(targets: [.Func, .Method])
+pub struct Patch {
+	pub path: String = "/"
+}
+
+/// Declares an HTTP `DELETE` route at `path` (joined with enclosing `@Controller.prefix`).
+@Attribute(targets: [.Func, .Method])
+pub struct Delete {
+	pub path: String = "/"
+}
+
+/// Declares a single-port RFC 6455 WebSocket endpoint upgraded on the same `smart-http` port.
+@Attribute(targets: [.Func, .Method])
+pub struct Ws {
+	pub path: String = "/ws"
+	pub subprotocol: String = ""
+}
+
+/// Explicitly marks an HTTP/WS/MCP handler as public with a mandatory non-empty `reason` (`ARBOR001`).
+@Attribute(targets: [.Func, .Method])
+pub struct Public {
+	pub reason: String = ""
+}
+
+/// Explicitly binds an HTTP/WS/MCP handler to a `PolicyEngine` policy (e.g. `"orders:create"`, `ARBOR001`).
+@Attribute(targets: [.Func, .Method])
+pub struct Policy {
+	pub name: String = ""
+}
+
+/// Exposes a function or controller method as a governed MCP JSON-RPC 2.0 tool.
+@Attribute(targets: [.Func, .Method])
+pub struct McpTool {
+	pub name: String = ""
+	pub description: String = ""
+	pub inputSchema: String = ""
+}
+
+/// Records tamper-evident `AuditChain` events automatically for invocations of this handler.
+@Attribute(targets: [.Func, .Method])
+pub struct Audit {
+	pub action: String = ""
+}
+
+/// Attaches a human-readable OpenAPI 3.1 / `/_docs` summary to an annotated handler.
+@Attribute(targets: [.Func, .Method])
+pub struct Summary {
+	pub text: String = ""
+}

@@ -1,0 +1,425 @@
+//! Structured `ArborResponse`, zero-copy `FileResponseSpec` (`smart-http` `SendFile` / `SendFileRange`
+//! with `StdHttpAdapter` fallback), safe static-file path traversal guards, and ergonomic builders.
+
+import std.strings
+import arbor.core as tcore
+
+/// Descriptor for a zero-copy file-backed HTTP response.
+///
+/// On `SmartHttpAdapter`, transfers file bytes directly via kernel `sendfile(2)` / `TransmitFile`
+/// on TCP and bounded 32 KiB chunked `std.fs.File` streaming on TLS/TLCP — bypassing full-file
+/// heap buffering while preserving all security headers. On `StdHttpAdapter`, falls back cleanly
+/// to reading the requested range via `std.fs`.
+pub struct FileResponseSpec {
+	pub path: String
+	pub offset: I64 = 0
+	/// Byte count to transmit (`-1` = from `offset` until EOF).
+	pub count: I64 = -1
+}
+
+/// Structured HTTP response produced by built-in `ArborApp` endpoints, handlers, and dispatchers.
+pub struct ArborResponse {
+	pub status: I64
+	pub contentType: String
+	pub headers: Map[String, String]
+	pub body: String
+	/// Optional zero-copy file descriptor streamed via `smart-http` `SendFile` / `SendFileRange`.
+	pub sendFile: ?FileResponseSpec = .None
+}
+
+def ArborResponse {
+	/// Constructs a JSON response with `DefaultSecurityHeaders("", false)`.
+	pub fun Json(status: I64, body: String) -> ArborResponse {
+		ArborResponse{
+			status: status
+			contentType: "application/json; charset=utf-8"
+			headers: DefaultSecurityHeaders("", false)
+			body: body
+		}
+	}
+
+	/// Constructs a UTF-8 plain-text response with `DefaultSecurityHeaders("", false)`.
+	pub fun Text(status: I64, body: String) -> ArborResponse {
+		ArborResponse{
+			status: status
+			contentType: "text/plain; charset=utf-8"
+			headers: DefaultSecurityHeaders("", false)
+			body: body
+		}
+	}
+
+	/// Constructs an HTML response with strict CSP nonce security headers.
+	pub fun Html(status: I64, body: String, cspNonce: String, prodMode: Bool) -> ArborResponse {
+		ArborResponse{
+			status: status
+			contentType: "text/html; charset=utf-8"
+			headers: DefaultSecurityHeaders(cspNonce, prodMode)
+			body: body
+		}
+	}
+
+	/// Constructs a `204 No Content` response with default security headers.
+	pub fun NoContent() -> ArborResponse {
+		ArborResponse{
+			status: 204
+			contentType: ""
+			headers: DefaultSecurityHeaders("", false)
+			body: ""
+		}
+	}
+
+	/// Constructs a `200 OK` zero-copy file response for `path` with full `DefaultSecurityHeaders`.
+	///
+	/// Rejects empty paths, control/NUL bytes, and `..` traversal segments. When `contentType` is
+	/// empty, infers a safe MIME type from the filename extension (`application/octet-stream` fallback).
+	pub fun File(path: String, contentType: String) -> ArborResponse ! tcore.ArborError {
+		ArborResponse.FileRange(200, path, 0, -1, contentType)
+	}
+
+	/// Constructs a zero-copy file range response (`count < 0` streams from `offset` to EOF)
+	/// with status `status` and full `DefaultSecurityHeaders`.
+	pub fun FileRange(
+		status: I64,
+		path: String,
+		offset: I64,
+		count: I64,
+		contentType: String,
+	) -> ArborResponse ! tcore.ArborError {
+		if status < 100 || status > 599 {
+			return .Err(tcore.ArborError.BadRequest("INVALID_HTTP_STATUS", "arbor: invalid HTTP status code"))
+		}
+		if offset < 0 {
+			return .Err(tcore.ArborError.BadRequest("INVALID_FILE_OFFSET", "arbor: file offset must be >= 0"))
+		}
+		let cleanPath = try ValidateSendFilePath(path)
+		let mime = if contentType.Trim().Len() > 0 {
+			let ct = contentType.Trim()
+			if !IsSafeResponseHeaderValue(ct) {
+				return .Err(tcore.ArborError.BadRequest("INVALID_CONTENT_TYPE", "arbor: invalid Content-Type header"))
+			}
+			ct
+		} else {
+			GuessMimeFromPath(cleanPath)
+		}
+		.Ok(ArborResponse{
+			status: status
+			contentType: mime
+			headers: DefaultSecurityHeaders("", false)
+			body: ""
+			sendFile: .Some(FileResponseSpec{ path: cleanPath; offset: offset; count: count })
+		})
+	}
+
+	/// Safely resolves `requestSubPath` inside `rootDir` (blocking traversal, encoded `..`,
+	/// backslashes, Windows drive prefixes, and control bytes) and returns a zero-copy `ArborResponse`.
+	pub fun StaticFile(
+		rootDir: String,
+		requestSubPath: String,
+		contentType: String,
+	) -> ArborResponse ! tcore.ArborError {
+		let resolved = try ResolveSafeStaticPath(rootDir, requestSubPath)
+		ArborResponse.File(resolved, contentType)
+	}
+
+	/// Returns `true` if this response carries a zero-copy `FileResponseSpec`.
+	pub fun IsSendFile(self) -> Bool {
+		self.sendFile.IsSome()
+	}
+
+	/// Sets an additional response header (ignoring values containing CR/LF/NUL injection bytes).
+	pub fun WithHeader(self, name: String, value: String) -> ArborResponse {
+		if IsSafeResponseHeaderValue(name) && IsSafeResponseHeaderValue(value) && name.Len() > 0 {
+			self.headers.Set(name, value)
+		}
+		self
+	}
+
+	/// Sets a safe `Cache-Control` response header.
+	pub fun WithCacheControl(self, directive: String) -> ArborResponse {
+		self.WithHeader("Cache-Control", directive)
+	}
+
+	/// Marks this response as an attachment download with RFC 5987 safe filename sanitization.
+	pub fun WithAttachmentFilename(self, filename: String) -> ArborResponse {
+		self.WithHeader("Content-Disposition", FormatSafeAttachmentDisposition(filename))
+	}
+
+	/// Serializes this `ArborResponse` to deterministic JSON for `DispatchJson` / Sans-IO host bridges.
+	pub fun ToJson(self) -> String {
+		let sb = StringBuilder.WithCapacity(128 + self.body.Len())
+		sb.Append(#"{"status":"#)
+		sb.AppendI64(self.status)
+		sb.Append(#","content_type":"#)
+		tcore.AppendJsonQuoted(sb, self.contentType)
+		sb.Append(#","headers":{"#)
+		var first = true
+		for k in self.headers.Keys() {
+			if let .Some(v) = self.headers.Get(k) {
+				if !first {
+					sb.AppendByte(b',')
+				}
+				first = false
+				tcore.AppendJsonQuoted(sb, k)
+				sb.AppendByte(b':')
+				tcore.AppendJsonQuoted(sb, v)
+			}
+		}
+		sb.Append(#"},"body":"#)
+		tcore.AppendJsonQuoted(sb, self.body)
+		sb.AppendByte(b'}')
+		sb.Build()
+	}
+}
+
+/// Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`
+/// (rejects empty paths, NUL/CR/LF/control bytes, and `..` traversal segments).
+pub fun ValidateSendFilePath(rawPath: String) -> String ! tcore.ArborError {
+	let p = rawPath.Trim()
+	if p.Len() == 0 || p.Len() > 1024 {
+		return .Err(tcore.ArborError.BadRequest("INVALID_FILE_PATH", "arbor: file path is empty or too long"))
+	}
+	let bs = p.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return .Err(tcore.ArborError.Forbidden("FILE_PATH_TRAVERSAL", "arbor: forbidden control character in file path"))
+		}
+		i += 1
+	}
+	let segs = p.Split("/")
+	var s: I64 = 0
+	for s < segs.Len() {
+		let seg = segs[s]
+		if seg == ".." {
+			return .Err(tcore.ArborError.Forbidden("FILE_PATH_TRAVERSAL", "arbor: '..' traversal segment forbidden in file path"))
+		}
+		// Also guard backslash-separated segments on Windows paths.
+		let backSegs = seg.Split("\\")
+		var bi: I64 = 0
+		for bi < backSegs.Len() {
+			if backSegs[bi] == ".." {
+				return .Err(tcore.ArborError.Forbidden(
+					"FILE_PATH_TRAVERSAL",
+					"arbor: '..' traversal segment forbidden in file path",
+				))
+			}
+			bi += 1
+		}
+		s += 1
+	}
+	.Ok(p)
+}
+
+/// Resolves an untrusted static URL sub-path safely beneath `rootDir`.
+///
+/// Strictly rejects `..`, `.`, empty segments, backslashes, Windows drive-letter prefixes (`C:`),
+/// NUL/CR/LF/control bytes, and percent-encoded separator/dot smuggling (`%2e`, `%2f`, `%5c`, `%00`).
+pub fun ResolveSafeStaticPath(rootDir: String, requestSubPath: String) -> String ! tcore.ArborError {
+	let cleanRoot = try ValidateSendFilePath(rootDir)
+	let raw = requestSubPath
+	if raw.Len() == 0 || raw.Len() > 512 {
+		return .Err(tcore.ArborError.BadRequest("INVALID_STATIC_PATH", "arbor: static asset path is empty or too long"))
+	}
+	let bs = raw.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b < 0x20u8 || b == 0x7Fu8 || b == b'\\' || b == b':' || b == b'?' || b == b'#' {
+			return .Err(tcore.ArborError.Forbidden("STATIC_PATH_TRAVERSAL", "arbor: forbidden character in static asset path"))
+		}
+		if b == b'%' {
+			if i + 2 >= bs.Len() {
+				return .Err(tcore.ArborError.Forbidden(
+					"STATIC_PATH_TRAVERSAL",
+					"arbor: malformed percent-encoding in static asset path",
+				))
+			}
+			let h1 = AsciiLowerByte(bs[i + 1])
+			let h2 = AsciiLowerByte(bs[i + 2])
+			// Reject encoded '.', '/', '\', or NUL (%2e, %2f, %5c, %00).
+			let badPct = (h1 == b'2' && (h2 == b'e' || h2 == b'f')) || (h1 == b'5' && h2 == b'c') ||
+				(h1 == b'0' && h2 == b'0')
+			if badPct {
+				return .Err(tcore.ArborError.Forbidden(
+					"STATIC_PATH_TRAVERSAL",
+					"arbor: encoded traversal sequence forbidden in static asset path",
+				))
+			}
+		}
+		i += 1
+	}
+
+	// Strip a single optional leading '/' (but forbid '//' protocol-relative / empty segments).
+	let rel = if bs[0] == b'/' {
+		raw.Slice(1, raw.Len())
+	} else {
+		raw
+	}
+	if rel.Len() == 0 {
+		return .Err(tcore.ArborError.BadRequest("INVALID_STATIC_PATH", "arbor: static asset path must name a file"))
+	}
+	let segs = rel.Split("/")
+	var si: I64 = 0
+	for si < segs.Len() {
+		let seg = segs[si]
+		if seg.Len() == 0 || seg == "." || seg == ".." {
+			return .Err(tcore.ArborError.Forbidden(
+				"STATIC_PATH_TRAVERSAL",
+				"arbor: path traversal or empty segment forbidden in static asset path",
+			))
+		}
+		si += 1
+	}
+
+	var rootTrim = cleanRoot
+	for rootTrim.Len() > 1 && (rootTrim.EndsWith("/") || rootTrim.EndsWith("\\")) {
+		rootTrim = rootTrim.Slice(0, rootTrim.Len() - 1)
+	}
+	.Ok(rootTrim + "/" + rel)
+}
+
+/// Infers a safe HTTP `Content-Type` from `path`'s extension (defaults to `application/octet-stream`).
+pub fun GuessMimeFromPath(path: String) -> String {
+	let bs = path.Bytes()
+	var dot: I64 = -1
+	var i = bs.Len() - 1
+	for i >= 0 {
+		let b = bs[i]
+		if b == b'.' {
+			dot = i
+			break
+		}
+		if b == b'/' || b == b'\\' {
+			break
+		}
+		i -= 1
+	}
+	if dot < 0 || dot + 1 >= bs.Len() {
+		return "application/octet-stream"
+	}
+	let ext = path.Slice(dot + 1, bs.Len()).ToAsciiLower()
+	if ext == "html" || ext == "htm" {
+		return "text/html; charset=utf-8"
+	}
+	if ext == "css" {
+		return "text/css; charset=utf-8"
+	}
+	if ext == "js" || ext == "mjs" {
+		return "application/javascript; charset=utf-8"
+	}
+	if ext == "json" {
+		return "application/json; charset=utf-8"
+	}
+	if ext == "svg" {
+		return "image/svg+xml"
+	}
+	if ext == "png" {
+		return "image/png"
+	}
+	if ext == "jpg" || ext == "jpeg" {
+		return "image/jpeg"
+	}
+	if ext == "webp" {
+		return "image/webp"
+	}
+	if ext == "gif" {
+		return "image/gif"
+	}
+	if ext == "ico" {
+		return "image/x-icon"
+	}
+	if ext == "woff2" {
+		return "font/woff2"
+	}
+	if ext == "woff" {
+		return "font/woff"
+	}
+	if ext == "wasm" {
+		return "application/wasm"
+	}
+	if ext == "txt" || ext == "md" {
+		return "text/plain; charset=utf-8"
+	}
+	if ext == "xml" {
+		return "application/xml; charset=utf-8"
+	}
+	if ext == "pdf" {
+		return "application/pdf"
+	}
+	if ext == "csv" {
+		return "text/csv; charset=utf-8"
+	}
+	if ext == "zip" {
+		return "application/zip"
+	}
+	"application/octet-stream"
+}
+
+fun AsciiLowerByte(b: U8) -> U8 {
+	if b >= b'A' && b <= b'Z' {
+		return (b + 32u8) as U8
+	}
+	b
+}
+
+fun IsSafeResponseHeaderValue(s: String) -> Bool {
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == b'\r' || b == b'\n' || b == 0u8 || (b < 0x20u8 && b != b'\t') || b == 0x7Fu8 {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun FormatSafeAttachmentDisposition(filename: String) -> String {
+	let bs = filename.Bytes()
+	let limit = if bs.Len() < 128 { bs.Len() } else { 128 }
+	let asciiSb = StringBuilder.WithCapacity(limit)
+	var i: I64 = 0
+	for i < limit {
+		let b = bs[i]
+		let safe = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'.' || b == b'-' || b == b'_'
+		if safe {
+			asciiSb.AppendByte(b)
+		} else {
+			asciiSb.AppendByte(b'_')
+		}
+		i += 1
+	}
+	var asciiName = asciiSb.Build()
+	if asciiName.Len() == 0 {
+		asciiName = "download"
+	}
+	let hex: Slice[U8] = b"0123456789ABCDEF"
+	let encSb = StringBuilder.WithCapacity(bs.Len() * 2)
+	var j: I64 = 0
+	for j < bs.Len() {
+		let b = bs[j]
+		if b == b'\r' || b == b'\n' || b == 0u8 {
+			j += 1
+			continue
+		}
+		let unreserved = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+			b == b'.' || b == b'-' || b == b'_'
+		if unreserved {
+			encSb.AppendByte(b)
+		} else {
+			let v = b as I64
+			encSb.AppendByte(b'%')
+			encSb.AppendByte(hex[(v >> 4) & 0x0F])
+			encSb.AppendByte(hex[v & 0x0F])
+		}
+		j += 1
+	}
+	var encName = encSb.Build()
+	if encName.Len() == 0 {
+		encName = "download"
+	}
+	"attachment; filename=\"" + asciiName + "\"; filename*=UTF-8''" + encName
+}

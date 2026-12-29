@@ -1,0 +1,410 @@
+//! Single-port RFC 6455 WebSocket upgrade & frame bridge (`--features smart-http,ws`, `HAS_NET`).
+//!
+//! Uses `smart-http`'s `SwitchableProtocol` (`ValidateWebSocketUpgrade`, `ComputeWebSocketAccept`,
+//! `EncodeWebSocketUpgradeResponse`, `WrapUpgradedProtocol`) together with `dep_ws`'s zero-alloc
+//! RFC 6455 frame codec (`ws.DecodeFrameInto`, `ws.EncodeServerFrameInto`, `ws.Frame.Close`).
+//! Enforces `ArborContext` auth, Origin allowlist, `PolicyEngine`, and `AuditSink` BEFORE sending
+//! `101 Switching Protocols`.
+
+@file:When(BuildTarget.Feature("smart-http") && BuildTarget.Feature("ws") && BuildTarget.HAS_NET)
+
+import core.atomic
+import dep_smart_http as smart_http
+import dep_ws as ws
+import smart_socket
+import std.strings
+import arbor.core as tcore
+import arbor.security as tsec
+
+const ARBOR_WS_PROTO_PREFIX: String = "arbor-ws:"
+
+struct PendingWsUpgrade {
+	route: RegisteredWsRoute
+	ctx: dyn tcore.RequestContext
+	acceptKey: String
+}
+
+struct ActiveWsState {
+	session: WsSession
+	route: RegisteredWsRoute
+	fragOpcode: ?ws.Opcode
+	fragBuf: List[U8]
+}
+
+struct ArborWsBridgeCore {
+	nextId: ^atomic.I64
+	upgradeHits: ^atomic.I64
+	pending: Mutex[Map[String, PendingWsUpgrade]]
+	active: Mutex[Map[I64, ^ActiveWsState]]
+}
+
+internal struct ArborWsUpgradeBridge {
+	core: ^ArborWsBridgeCore
+}
+
+internal fun NewArborWsUpgradeBridge(_app: ArborApp) -> ArborWsUpgradeBridge {
+	ArborWsUpgradeBridge{
+		core: box ArborWsBridgeCore{
+			nextId: box atomic.I64.New(0)
+			upgradeHits: box atomic.I64.New(0)
+			pending: Mutex[Map[String, PendingWsUpgrade]].New(Map[String, PendingWsUpgrade].New())
+			active: Mutex[Map[I64, ^ActiveWsState]].New(Map[I64, ^ActiveWsState].New())
+		}
+	}
+}
+
+internal fun WsUpgradeCount(bridge: ArborWsUpgradeBridge) -> I64 {
+	(*(*bridge.core).upgradeHits).Load()
+}
+
+fun WriteHttpProblem(var httpCtx: smart_http.RequestCtx, resp: ArborResponse) {
+	httpCtx.SetKeepAlive(false)
+	httpCtx.SetStatus(resp.status)
+	if resp.contentType.Len() > 0 {
+		httpCtx.SetContentType(resp.contentType)
+	}
+	for k in resp.headers.Keys() {
+		if let .Some(v) = resp.headers.Get(k) {
+			httpCtx.SetHeader(k, v)
+		}
+	}
+	if resp.body.Len() > 0 {
+		httpCtx.WriteBytes(resp.body.Bytes())
+	}
+}
+
+internal fun TryPrepareWsUpgrade(
+	bridge: ArborWsUpgradeBridge,
+	app: ArborApp,
+	ctx: dyn tcore.RequestContext,
+	prodMode: Bool,
+	var httpCtx: smart_http.RequestCtx,
+) -> Bool {
+	let path = httpCtx.Path()
+	let matched = match app.MatchWsRoute(path) {
+		.Some(m) => m
+		.None => return false
+	}
+	let route = matched.0
+	let paramsOpt = matched.1
+	let rawQuery = httpCtx.RawQuery()
+	let effCtx: dyn tcore.RequestContext = if paramsOpt.IsSome() || rawQuery.Len() > 0 {
+		let parsedQ: ?Map[String, String] = if rawQuery.Len() > 0 {
+			.Some(tcore.ParseUrlQueryParams(rawQuery))
+		} else {
+			.None
+		}
+		RouteParamContext{ inner: ctx; params: paramsOpt; query: parsedQ }
+	} else {
+		ctx
+	}
+
+	// Step 1: Reject disallowed Origin BEFORE upgrade (`403 Forbidden`).
+	let origin = effCtx.Header("Origin") ?? ""
+	if !IsWsOriginAllowed(origin, route.allowedOrigins) {
+		if let .Some(audit) = app.GovernanceAudit() {
+			_ = audit.Append(tsec.AuditEvent.FromContext(effCtx, "ws.upgrade", "ws", path, "deny", "origin_denied"))
+		}
+		WriteHttpProblem(var httpCtx, ProblemResponse(
+			tcore.ArborError.Forbidden("WS_ORIGIN_DENIED", "arbor: WebSocket Origin not in allowlist"),
+			path,
+			effCtx.TraceId(),
+			prodMode,
+		))
+		return true
+	}
+
+	// Step 2: Enforce ArborContext auth + PolicyEngine + AuditSink BEFORE upgrading to 101!
+	match AuthorizeEndpointRequest(
+		effCtx,
+		route.authMode,
+		"ws",
+		"ws.upgrade",
+		path,
+		app.GovernancePolicy(),
+		app.GovernanceAudit(),
+	) {
+		.Ok(_) => {}
+		.Err(err) => {
+			WriteHttpProblem(var httpCtx, ProblemResponse(err, path, effCtx.TraceId(), prodMode))
+			return true
+		}
+	}
+
+	// Step 3: Validate RFC 6455 HTTP/1.1 upgrade headers via smart-http.
+	let wsKey = match smart_http.ValidateWebSocketUpgrade(httpCtx) {
+		.Ok(k) => k
+		.Err(e) => {
+			let arborErr = if e.statusCode == 405 {
+				tcore.ArborError.MethodNotAllowed("WS_BAD_METHOD", e.message)
+			} else {
+				tcore.ArborError.BadRequest("WS_INVALID_UPGRADE", e.message)
+			}
+			WriteHttpProblem(var httpCtx, ProblemResponse(arborErr, path, effCtx.TraceId(), prodMode))
+			return true
+		}
+	}
+	let acceptKey = smart_http.ComputeWebSocketAccept(wsKey)
+	let tokenId = (*(*bridge.core).nextId).FetchAdd(1) + 1
+	let protoToken = ARBOR_WS_PROTO_PREFIX + tokenId.ToString()
+	(*bridge.core).pending.With { m =>
+		(*m).Set(protoToken, PendingWsUpgrade{ route: route; ctx: effCtx; acceptKey: acceptKey })
+	}
+	httpCtx.RequestUpgrade(protoToken)
+	true
+}
+
+fun BuildRfc6455Protocol(maxFrameBytes: I64) -> smart_socket.Protocol[List[U8]] {
+	smart_socket.Protocol[List[U8]]{
+		decode: (var rb) => {
+			let out = List[U8].WithCapacity(64)
+			out.Push(0u8)
+			out.Push(0u8)
+			match ws.DecodeFrameInto(out, rb.ReadableSlice(), 0, true, maxFrameBytes) {
+				.Ok(.None) => .Ok(.None)
+				.Ok(.Some(.(meta, consumed))) => {
+					out.Set(0, meta.opcode.ToByte())
+					out.Set(1, if meta.fin { 1u8 } else { 0u8 })
+					rb.Consume(consumed)
+					.Ok(.Some(out))
+				}
+				.Err(e) => .Err(smart_socket.SocketError.New(.Protocol, e.ToString()))
+			}
+		}
+		encode: (frame, var out) => {
+			out.AppendSlice(frame.AsSlice())
+			.Ok(.())
+		}
+	}
+}
+
+fun SendUnmaskedWsFrame(session: smart_socket.Session, opByte: U8, payload: Slice[U8]) -> Unit ! tcore.ArborError {
+	let op = match ws.Opcode.FromByte(opByte) {
+		.Some(o) => o
+		.None => return .Err(tcore.ArborError.BadRequest("WS_INVALID_OPCODE", "arbor: unknown WebSocket opcode"))
+	}
+	var wire = List[U8].WithCapacity(14 + payload.Len())
+	if let .Err(e) = ws.EncodeServerFrameInto(wire, op, payload) {
+		return .Err(tcore.ArborError.BadRequest("WS_ENCODE_ERROR", e.ToString()))
+	}
+	match session.WriteOwned(var wire) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(tcore.ArborError.Internal("WS_WRITE_ERROR", e.ToString()))
+	}
+}
+
+fun SendWsCloseAndTerminate(session: smart_socket.Session, code: I64, reason: String) {
+	let effectiveCode = if ws.CloseCode.IsValidWireCode(code) {
+		code
+	} else {
+		ws.CloseCode.NORMAL_CLOSURE
+	}
+	var wire = List[U8].WithCapacity(16 + reason.Len())
+	match ws.Frame.Close(effectiveCode, reason) {
+		.Ok(frame) => {
+			if let .Ok(_) = ws.EncodeFrameInto(wire, frame) {
+				_ = session.WriteOwned(var wire)
+			}
+		}
+		.Err(_) => {
+			let emptyClose = ws.Frame.EmptyClose()
+			if let .Ok(_) = ws.EncodeFrameInto(wire, emptyClose) {
+				_ = session.WriteOwned(var wire)
+			}
+		}
+	}
+	session.Close(false)
+}
+
+fun CopySliceToList(data: Slice[U8]) -> List[U8] {
+	let out = List[U8].WithCapacity(data.Len())
+	if data.Len() > 0 {
+		out.AppendSlice(data)
+	}
+	out
+}
+
+fun ParseWsClosePayload(payload: Slice[U8]) -> struct(I64, String) {
+	if payload.Len() < 2 {
+		return .(ws.CloseCode.NO_STATUS_RCVD, "")
+	}
+	let code = ((payload[0] as I64) << 8) | (payload[1] as I64)
+	let reason = if payload.Len() > 2 {
+		String.FromBytes(payload[2..payload.Len()])
+	} else {
+		""
+	}
+	.(code, reason)
+}
+
+internal fun AttachArborWsBridge(
+	bridge: ArborWsUpgradeBridge,
+	srv: smart_http.SmartHttpServer,
+	userUpgradeCb: ?smart_http.UpgradeCallback,
+	userFrameCb: ?smart_http.UpgradedFrameCallback,
+) -> smart_http.SmartHttpServer {
+	let core = bridge.core
+	srv.WithUpgradeHandler { session, var ctx, sw =>
+		let protoToken = ctx.UpgradeProtocol()
+		if !protoToken.StartsWith(ARBOR_WS_PROTO_PREFIX) {
+			match userUpgradeCb {
+				.Some(ucb) => return ucb(session, var ctx, sw)
+				.None => return false
+			}
+		}
+		let pendingOpt: ?PendingWsUpgrade = (*core).pending.With { m =>
+			match (*m).Get(protoToken) {
+				.Some(p) => {
+					_ = (*m).Delete(protoToken)
+					Option[PendingWsUpgrade].Some(p)
+				}
+				.None => Option[PendingWsUpgrade].None
+			}
+		}
+		let pending = match pendingOpt {
+			.Some(p) => p
+			.None => return false
+		}
+		var resp101 = List[U8].WithCapacity(192)
+		if let .Err(e) = smart_http.EncodeWebSocketUpgradeResponse(pending.acceptKey, pending.route.meta.subprotocol, resp101) {
+
+			ctx.Text(e.statusCode, e.message)
+			return false
+		}
+		if let .Err(_) = session.WriteOwned(var resp101) {
+			return false
+		}
+		let sessId = session.Id()
+		let wsSess = WsSession.New(
+			sessId,
+			pending.route.meta.path,
+			pending.ctx,
+			(opByte, data) => SendUnmaskedWsFrame(session, opByte, data),
+		) { code, reason =>
+			(*core).active.With { m =>
+				_ = (*m).Delete(sessId)
+			}
+			SendWsCloseAndTerminate(session, code, reason)
+		}
+		let activeState = box ActiveWsState{
+			session: wsSess
+			route: pending.route
+			fragOpcode: .None
+			fragBuf: List[U8].New()
+		}
+		(*core).active.With { m => (*m).Set(sessId, activeState) }
+		_ = (*(*core).upgradeHits).FetchAdd(1)
+		let wsProto = smart_http.WrapUpgradedProtocol(BuildRfc6455Protocol(pending.route.meta.maxFrameBytes))
+		sw.Switch(wsProto)
+		let h = pending.route.handler
+		h(wsSess, WsEvent.Connected)
+		true
+	}.WithUpgradedFrameHandler { session, rawFrame =>
+		let sessId = session.Id()
+		let stOpt = (*core).active.With(m => (*m).Get(sessId))
+		let st = match stOpt {
+			.Some(s) => s
+			.None => {
+				match userFrameCb {
+					.Some(fcb) => fcb(session, rawFrame)
+					.None => {}
+				}
+				return
+			}
+		}
+		if rawFrame.Len() < 2 {
+			return
+		}
+		let op = match ws.Opcode.FromByte(rawFrame[0]) {
+			.Some(o) => o
+			.None => {
+				(*st).session.Close(ws.CloseCode.PROTOCOL_ERROR, "invalid opcode")
+				return
+			}
+		}
+		let fin = rawFrame[1] != 0u8
+		let payload = rawFrame.AsSlice()[2..rawFrame.Len()]
+		let h = (*st).route.handler
+		let maxBytes = (*st).route.meta.maxFrameBytes
+		match op {
+
+			.Ping => {
+				_ = (*st).session.SendPong(payload)
+				h((*st).session, WsEvent.Ping(CopySliceToList(payload)))
+			}
+			.Pong => {
+				h((*st).session, WsEvent.Pong(CopySliceToList(payload)))
+			}
+			.Close => {
+				let .(code, reason) = ParseWsClosePayload(payload)
+				let replyCode = if ws.CloseCode.IsValidWireCode(code) {
+					code
+				} else {
+					ws.CloseCode.NORMAL_CLOSURE
+				}
+				(*st).session.Close(replyCode, "")
+				h((*st).session, WsEvent.Closed(code, reason))
+			}
+			.Text => {
+				if (*st).fragOpcode.IsSome() {
+					(*st).session.Close(ws.CloseCode.PROTOCOL_ERROR, "interleaved data frame")
+					return
+				}
+				if fin {
+					let copy = CopySliceToList(payload)
+					if !ws.IsValidUtf8(copy) {
+						(*st).session.Close(ws.CloseCode.INVALID_PAYLOAD, "invalid UTF-8")
+						return
+					}
+					h((*st).session, WsEvent.Text(String.FromBytes(copy.AsSlice())))
+				} else {
+					(*st).fragOpcode = .Some(.Text)
+					(*st).fragBuf.Clear()
+					(*st).fragBuf.AppendSlice(payload)
+				}
+			}
+			.Binary => {
+				if (*st).fragOpcode.IsSome() {
+					(*st).session.Close(ws.CloseCode.PROTOCOL_ERROR, "interleaved data frame")
+					return
+				}
+				if fin {
+					h((*st).session, WsEvent.Binary(CopySliceToList(payload)))
+				} else {
+					(*st).fragOpcode = .Some(.Binary)
+					(*st).fragBuf.Clear()
+					(*st).fragBuf.AppendSlice(payload)
+				}
+			}
+			.Continuation => {
+				let initOp = match (*st).fragOpcode {
+					.Some(o) => o
+					.None => {
+						(*st).session.Close(ws.CloseCode.PROTOCOL_ERROR, "unexpected continuation frame")
+						return
+					}
+				}
+				if (*st).fragBuf.Len() + payload.Len() > maxBytes {
+					(*st).session.Close(ws.CloseCode.MESSAGE_TOO_BIG, "message exceeds maxFrameBytes")
+					return
+				}
+				(*st).fragBuf.AppendSlice(payload)
+				if fin {
+					let full = CopySliceToList((*st).fragBuf.AsSlice())
+					(*st).fragBuf.Clear()
+					(*st).fragOpcode = .None
+					match initOp {
+						.Text => {
+							if !ws.IsValidUtf8(full) {
+								(*st).session.Close(ws.CloseCode.INVALID_PAYLOAD, "invalid UTF-8")
+								return
+							}
+							h((*st).session, WsEvent.Text(String.FromBytes(full.AsSlice())))
+						}
+						_ => h((*st).session, WsEvent.Binary(full))
+					}
+				}
+			}
+		}
+	}
+}

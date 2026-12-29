@@ -1,0 +1,32 @@
+//! One-line `ArborApp.Serve(port)` / `ServeOn(host, port)` powered by `SmartHttpAdapter`,
+//! automatic `MarkReady()`, `std.runtime.SetMemoryLimit`, and native `SIGINT`/`SIGTERM` graceful shutdown.
+
+@file:When(BuildTarget.Feature("smart-http") && BuildTarget.HAS_NET && BuildTarget.HAS_PROCESS &&
+	BuildTarget.HAS_THREADS && (BuildTarget.OS == .Windows || BuildTarget.IS_UNIX))
+
+import std.time
+import arbor.core as tcore
+
+def ArborApp {
+	/// Marks the app ready, binds `cfg.host:port` on `SmartHttpAdapter` (`ka=0`, zero-copy `SendFile`,
+	/// `SetMemoryLimit`), and serves until `SIGINT`/`SIGTERM` triggers graceful drain.
+	pub fun Serve(self, port: U16) -> Unit ! tcore.ArborError {
+		let cfg = self.Config()
+		let effPort = if port > 0u16 { port } else { cfg.port as U16 }
+		self.ServeOn(cfg.host, effPort)
+	}
+
+	/// Marks the app ready, binds `host:port` on `SmartHttpAdapter`, and serves until `SIGINT`/`SIGTERM`.
+	pub fun ServeOn(self, host: String, port: U16) -> Unit ! tcore.ArborError {
+		let cfg = self.Config()
+		self.MarkReady()
+		var adapter = try SmartHttpAdapter.New(self, SmartHttpAdapterConfig.Default())
+		if let .Err(e) = adapter.Listen(host, port) {
+			return .Err(tcore.ArborError.Internal("SMART_HTTP_LISTEN_FAILED", e.ToString()))
+		}
+		if let .Err(e) = adapter.ServeUntilShutdown(time.Duration.FromSeconds(cfg.shutdownTimeoutSec)) {
+			return .Err(tcore.ArborError.Internal("SMART_HTTP_SERVE_FAILED", e.ToString()))
+		}
+		.Ok(.())
+	}
+}

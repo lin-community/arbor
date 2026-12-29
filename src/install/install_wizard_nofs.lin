@@ -1,0 +1,29 @@
+//! Non-FS fallback helpers for `install_wizard` on bare/no-FS targets (`!BuildTarget.HAS_FS`).
+
+@file:When(!BuildTarget.HAS_FS)
+
+import arbor.core as tcore
+
+/// Fallback external `arbor.toml` writer on non-FS targets (rejects direct disk writes; use in-memory sink).
+pub fun WriteExternalArborTomlAtomic(outPath: String, _content: String) -> Unit ! tcore.ArborError {
+	_ = try ValidateExternalFilePath(outPath, "arbor.toml")
+	.Err(tcore.ArborError.InvalidConfig(
+		"NO_FS_TARGET",
+		"arbor: filesystem writes are unavailable on this target; supply configWriter callback",
+	))
+}
+
+/// Fallback `ARBOR_INSTALL_TOKEN` lookup on non-FS/non-process targets.
+pub fun LookupInstallTokenEnv() -> ?String {
+	.None
+}
+
+/// Fallback `ARBOR_INSTALL_LOCK_KEY` lookup on non-FS/non-process targets.
+pub fun LookupInstallLockKeyEnv() -> ?String {
+	.None
+}
+
+/// Reports filesystem availability on non-FS targets.
+pub fun InstallHostHasFs() -> Bool {
+	false
+}

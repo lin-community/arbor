@@ -1,0 +1,370 @@
+//! Zero-I/O single-binary `@Embed` static & SPA asset bundle (`EmbeddedBundle`,
+//! `ArborResponse.EmbeddedAsset`, `RegisterEmbeddedDir` / `RegisterEmbeddedBundle`).
+//!
+//! Complements disk zero-copy `SendFile` with deterministic SHA-256 `ETag` + `If-None-Match`
+//! (`304 Not Modified`), `Cache-Control`, MIME inference, strict traversal guards, and optional
+//! SPA `index.html` fallback — running identically on native binaries and `wasm32-wasi`.
+
+import core.embed
+import std.hash
+import std.strings
+import arbor.core as tcore
+
+/// Options controlling how an `@Embed` static/SPA bundle is mounted on `ArborApp`.
+pub struct EmbeddedMountOptions {
+	/// Optional leading directory prefix inside `embed.Fs` to strip (e.g. `"testdata/spa"`).
+	pub stripPrefix: String = ""
+	/// When `true`, serves `index.html` for extension-less missing paths (SPA client-side routing).
+	pub spaFallback: Bool = false
+	/// `Cache-Control` directive for regular embedded assets (e.g. `"public, max-age=3600"`).
+	pub cacheControl: String = "public, max-age=3600"
+	/// `Cache-Control` directive for `index.html` / SPA fallback responses (default `"no-cache"`).
+	pub indexCacheControl: String = "no-cache"
+}
+
+def EmbeddedMountOptions {
+	/// Returns production-safe defaults (`spaFallback: false`, `max-age=3600`, `index.html: no-cache`).
+	pub fun Default() -> EmbeddedMountOptions {
+		EmbeddedMountOptions{}
+	}
+
+	/// Returns SPA defaults (`spaFallback: true`, immutable-friendly assets, `index.html: no-cache`).
+	pub fun Spa(stripPrefix: String) -> EmbeddedMountOptions {
+		EmbeddedMountOptions{
+			stripPrefix: stripPrefix
+			spaFallback: true
+			cacheControl: "public, max-age=3600"
+			indexCacheControl: "no-cache"
+		}
+	}
+}
+
+struct EmbeddedAssetEntry {
+	body: String
+	contentType: String
+	etag: String
+	sizeBytes: I64
+}
+
+/// Immutable in-memory static/SPA asset bundle built from Lin `@Embed` `core.embed.Fs` or explicit entries.
+pub struct EmbeddedBundle {
+	entries: Map[String, EmbeddedAssetEntry]
+}
+
+def EmbeddedBundle {
+	/// Creates an empty `EmbeddedBundle` (populate via `Add` or `AddBytes`).
+	pub fun New() -> EmbeddedBundle {
+		EmbeddedBundle{ entries: Map[String, EmbeddedAssetEntry].New() }
+	}
+
+	/// Builds an `EmbeddedBundle` directly from a compile-time `@Embed("...") const ASSETS: embed.Fs`,
+	/// optionally stripping `stripPrefix` (e.g. `"dist"` or `"testdata/embed_spa"`).
+	pub fun FromEmbedFs(fs: embed.Fs, stripPrefix: String) -> EmbeddedBundle {
+		let b = EmbeddedBundle.New()
+		let normStrip = NormalizePrefixSegment(stripPrefix)
+		let count = fs.Len()
+		var i: I64 = 0
+		for i < count {
+			if let .Some(rawPathBytes) = fs.PathBytesAt(i) {
+				let rawPath = String.FromBytes(rawPathBytes)
+				if let .Some(data) = fs.Get(rawPath) {
+					var rel = rawPath
+					for rel.StartsWith("/") {
+						rel = rel.Slice(1, rel.Len())
+					}
+					if normStrip.Len() > 0 {
+						let withSlash = normStrip + "/"
+						if rel.StartsWith(withSlash) {
+							rel = rel.Slice(withSlash.Len(), rel.Len())
+						} else if rel == normStrip {
+							rel = ""
+						}
+					}
+					if rel.Len() > 0 {
+						b.AddBytes(rel, data, "")
+					}
+				}
+			}
+			i += 1
+		}
+		b
+	}
+
+	/// Adds a UTF-8 text asset at relative path `relPath` (`contentType == ""` auto-detects MIME).
+	pub fun Add(self, relPath: String, content: String, contentType: String) {
+		self.AddBytes(relPath, content.Bytes(), contentType)
+	}
+
+	/// Adds a raw byte asset at relative path `relPath` (`contentType == ""` auto-detects MIME).
+	pub fun AddBytes(self, relPath: String, data: Slice[U8], contentType: String) {
+		let norm = match NormalizeEmbeddedAssetPath(relPath) {
+			.Ok(p) => p
+			.Err(_) => return
+		}
+		let mime = if contentType.Trim().Len() > 0 {
+			contentType.Trim()
+		} else {
+			GuessMimeFromPath(norm)
+		}
+		let etag = ComputeAssetEtag(data)
+		self.entries.Set(norm, EmbeddedAssetEntry{
+			body: String.FromBytes(data)
+			contentType: mime
+			etag: etag
+			sizeBytes: data.Len()
+		})
+	}
+
+	/// Returns the number of embedded assets in this bundle.
+	pub fun Len(self) -> I64 {
+		self.entries.Len()
+	}
+
+	/// Returns `true` if the bundle contains an asset at relative path `relPath`.
+	pub fun Has(self, relPath: String) -> Bool {
+		match NormalizeEmbeddedAssetPath(relPath) {
+			.Ok(norm) => self.entries.Has(norm)
+			.Err(_) => false
+		}
+	}
+
+	/// Serves an asset from this bundle with traversal guards, `ETag` / `If-None-Match` (`304`),
+	/// MIME detection, security headers, `HEAD` support, and optional SPA `index.html` fallback.
+	pub fun ServeAsset(
+		self,
+		requestSubPath: String,
+		ifNoneMatch: String,
+		isHead: Bool,
+		opts: EmbeddedMountOptions,
+		prodMode: Bool,
+	) -> ArborResponse ! tcore.ArborError {
+		let trimmed = requestSubPath.Trim()
+		let normalized = if trimmed.Len() == 0 || trimmed == "/" {
+			"index.html"
+		} else {
+			try NormalizeEmbeddedAssetPath(trimmed)
+		}
+
+		var chosenKey = normalized
+		var isFallbackIndex = false
+		var entryOpt = self.entries.Get(chosenKey)
+
+		// Directory index resolution (e.g. "docs" -> "docs/index.html").
+		if let .None = entryOpt {
+			let idxKey = chosenKey + "/index.html"
+			if let .Some(e) = self.entries.Get(idxKey) {
+				entryOpt = .Some(e)
+				chosenKey = idxKey
+				isFallbackIndex = true
+			}
+		}
+
+		// SPA fallback ONLY for extension-less routes (missing `.js`/`.css`/`.png` still return 404).
+		if let .None = entryOpt {
+			if opts.spaFallback && !PathHasExtension(chosenKey) {
+				if let .Some(e) = self.entries.Get("index.html") {
+					entryOpt = .Some(e)
+					chosenKey = "index.html"
+					isFallbackIndex = true
+				}
+			}
+		}
+
+		let entry = match entryOpt {
+			.Some(e) => e
+			.None => return .Err(tcore.ArborError.NotFound("EMBEDDED_ASSET_NOT_FOUND", "arbor: embedded asset not found"))
+		}
+
+		let cc = if isFallbackIndex || chosenKey == "index.html" || chosenKey.EndsWith("/index.html") {
+			opts.indexCacheControl
+		} else {
+			opts.cacheControl
+		}
+
+		if ifNoneMatch.Len() > 0 && IfNoneMatchMatches(ifNoneMatch, entry.etag) {
+			let hdrs = DefaultSecurityHeaders("", prodMode)
+			hdrs.Set("ETag", entry.etag)
+			if cc.Len() > 0 {
+				hdrs.Set("Cache-Control", cc)
+			}
+			return .Ok(ArborResponse{
+				status: 304
+				contentType: ""
+				headers: hdrs
+				body: ""
+			})
+		}
+
+		let hdrs = DefaultSecurityHeaders("", prodMode)
+		hdrs.Set("ETag", entry.etag)
+		if cc.Len() > 0 {
+			hdrs.Set("Cache-Control", cc)
+		}
+		.Ok(ArborResponse{
+			status: 200
+			contentType: entry.contentType
+			headers: hdrs
+			body: if isHead { "" } else { entry.body }
+		})
+	}
+}
+
+/// Computes a deterministic strong HTTP `ETag` (`"<16-hex-sha256>"`) over raw asset bytes.
+pub fun ComputeAssetEtag(data: Slice[U8]) -> String {
+	let fullHex = hash.Sha256Hex(data)
+	let shortHex = if fullHex.Len() >= 16 {
+		fullHex.Slice(0, 16)
+	} else {
+		fullHex
+	}
+	"\"" + shortHex + "\""
+}
+
+/// Returns `true` if an `If-None-Match` header matches `currentEtag` (handles `*`, weak `W/` tags, and lists).
+pub fun IfNoneMatchMatches(ifNoneMatch: String, currentEtag: String) -> Bool {
+	let trimmed = ifNoneMatch.Trim()
+	if trimmed.Len() == 0 || currentEtag.Len() == 0 {
+		return false
+	}
+	if trimmed == "*" {
+		return true
+	}
+	let normCur = StripWeakEtagPrefix(currentEtag)
+	let parts = trimmed.Split(",")
+	var i: I64 = 0
+	for i < parts.Len() {
+		let tok = StripWeakEtagPrefix(parts[i].Trim())
+		if tok == "*" || (tok.Len() > 0 && tok == normCur) {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+fun StripWeakEtagPrefix(tag: String) -> String {
+	if tag.StartsWith("W/") || tag.StartsWith("w/") {
+		return tag.Slice(2, tag.Len()).Trim()
+	}
+	tag
+}
+
+fun NormalizePrefixSegment(raw: String) -> String {
+	var p = raw.Trim()
+	for p.StartsWith("/") {
+		p = p.Slice(1, p.Len())
+	}
+	for p.EndsWith("/") {
+		p = p.Slice(0, p.Len() - 1)
+	}
+	p
+}
+
+fun PathHasExtension(relPath: String) -> Bool {
+	let bs = relPath.Bytes()
+	var i = bs.Len() - 1
+	for i >= 0 {
+		let b = bs[i]
+		if b == b'/' {
+			return false
+		}
+		if b == b'.' {
+			return i < bs.Len() - 1
+		}
+		i -= 1
+	}
+	false
+}
+
+/// Validates and normalizes an embedded asset subpath (rejecting `..`, encoded `%2e`/`%2f`/`%5c`,
+/// backslashes, Windows drives, and control/NUL bytes).
+pub fun NormalizeEmbeddedAssetPath(rawSubPath: String) -> String ! tcore.ArborError {
+	let trimmed = rawSubPath.Trim()
+	if trimmed.Len() == 0 || trimmed.Len() > 512 {
+		return .Err(tcore.ArborError.BadRequest("INVALID_EMBEDDED_PATH", "arbor: embedded asset path is empty or too long"))
+	}
+	let bs = trimmed.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b < 0x20u8 || b == 0x7Fu8 || b == b'\\' {
+			return .Err(tcore.ArborError.Forbidden("EMBEDDED_PATH_TRAVERSAL", "arbor: forbidden character in embedded asset path"))
+		}
+		i += 1
+	}
+	let lower = trimmed.ToAsciiLower()
+	if lower.Contains("%2e") || lower.Contains("%2f") || lower.Contains("%5c") || lower.Contains("%00") {
+		return .Err(tcore.ArborError.Forbidden("EMBEDDED_PATH_TRAVERSAL", "arbor: encoded traversal sequence forbidden"))
+	}
+
+	let parts = trimmed.Split("/")
+	let cleanSegs: List[String] = []
+	var pi: I64 = 0
+	for pi < parts.Len() {
+		let seg = parts[pi]
+		if seg.Len() == 0 || seg == "." {
+			pi += 1
+			continue
+		}
+		if seg == ".." || seg.Contains(":") {
+			return .Err(tcore.ArborError.Forbidden(
+				"EMBEDDED_PATH_TRAVERSAL",
+				"arbor: traversal segment forbidden in embedded asset path",
+			))
+		}
+		cleanSegs.Push(seg)
+		pi += 1
+	}
+	if cleanSegs.Len() == 0 {
+		return .Ok("index.html")
+	}
+	let sb = StringBuilder.WithCapacity(trimmed.Len())
+	var ci: I64 = 0
+	for ci < cleanSegs.Len() {
+		if ci > 0 {
+			sb.AppendByte(b'/')
+		}
+		sb.Append(cleanSegs[ci])
+		ci += 1
+	}
+	.Ok(sb.Build())
+}
+
+def ArborResponse {
+	/// Constructs a zero-I/O in-memory response for an `@Embed` asset with deterministic `ETag`,
+	/// `If-None-Match` (`304 Not Modified`) negotiation, MIME detection, and security headers.
+	pub fun EmbeddedAsset(
+		data: Slice[U8],
+		assetPath: String,
+		ifNoneMatch: String,
+		cacheControl: String,
+	) -> ArborResponse ! tcore.ArborError {
+		let norm = try NormalizeEmbeddedAssetPath(assetPath)
+		let mime = GuessMimeFromPath(norm)
+		let etag = ComputeAssetEtag(data)
+		if ifNoneMatch.Len() > 0 && IfNoneMatchMatches(ifNoneMatch, etag) {
+			let hdrs = DefaultSecurityHeaders("", false)
+			hdrs.Set("ETag", etag)
+			if cacheControl.Len() > 0 {
+				hdrs.Set("Cache-Control", cacheControl)
+			}
+			return .Ok(ArborResponse{
+				status: 304
+				contentType: ""
+				headers: hdrs
+				body: ""
+			})
+		}
+		let hdrs = DefaultSecurityHeaders("", false)
+		hdrs.Set("ETag", etag)
+		if cacheControl.Len() > 0 {
+			hdrs.Set("Cache-Control", cacheControl)
+		}
+		.Ok(ArborResponse{
+			status: 200
+			contentType: mime
+			headers: hdrs
+			body: String.FromBytes(data)
+		})
+	}
+}

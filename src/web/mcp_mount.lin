@@ -1,0 +1,167 @@
+//! First-class single-port MCP Streamable HTTP / JSON-RPC 2.0 + SSE mount for `ArborApp` (`--features mcp`).
+//!
+//! Mounts any `mcp.McpServer` directly on the SAME port as REST APIs, SSE streams, and WebSocket
+//! endpoints while enforcing unified `ArborContext` auth, `PolicyEngine`, `AuditSink`, and `ARBOR001`.
+
+@file:When(BuildTarget.Feature("mcp") && BuildTarget.HAS_NET)
+
+import dep_mcp as mcp
+import std.strings
+import arbor.core as tcore
+
+def ArborApp {
+	/// Mounts `mcpServer` at `path` (e.g. `"/mcp"`) on the SAME `ArborApp` port with fail-closed
+	/// `EndpointAuthMode`, `PolicyEngine`, `AuditSink`, and MCP Streamable HTTP / SSE support.
+	pub fun MountMcp(
+		self,
+		path: String,
+		mcpServer: mcp.McpServer,
+		authMode: EndpointAuthMode,
+	) -> Unit ! tcore.ArborError {
+		self.MountMcpWithOptions(path, mcpServer, authMode, [])
+	}
+
+	/// Mounts an explicitly public `mcpServer` at `path` with mandatory audit `publicReason` (`ARBOR001`).
+	pub fun MountMcpPublic(
+		self,
+		path: String,
+		mcpServer: mcp.McpServer,
+		publicReason: String,
+	) -> Unit ! tcore.ArborError {
+		self.MountMcpWithOptions(path, mcpServer, EndpointAuthMode.Public(publicReason), [])
+	}
+
+	/// Mounts `mcpServer` at `path` with explicit extra `allowedOrigins` (loopback origins are always permitted).
+	pub fun MountMcpWithOptions(
+		self,
+		path: String,
+		mcpServer: mcp.McpServer,
+		authMode: EndpointAuthMode,
+		allowedOrigins: List[String],
+	) -> Unit ! tcore.ArborError {
+		let p = path.Trim()
+		if !p.StartsWith("/") {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_MCP_ROUTE", "arbor: MCP mount path must start with '/'"))
+		}
+		try ValidateEndpointAuthMode("MCP", p, authMode)
+
+		let httpOpts = mcp.HttpAdapterOptions{
+			endpointPath: p
+			allowedOrigins: allowedOrigins
+			exposeInternalErrors: false
+		}
+		let adapter = mcp.HttpAdapter.NewWith(httpOpts)
+
+		let isPublic = match authMode {
+			.Public(_) => true
+			_ => false
+		}
+		let pubReason = match authMode {
+			.Public(r) => r.Trim()
+			_ => ""
+		}
+		let polName = match authMode {
+			.Policy(n) => n.Trim()
+			.Authenticated => "mcp:authenticated"
+			.Public(_) => ""
+		}
+
+		let postMeta = RouteMeta{
+			method: "POST"
+			path: p
+			moduleName: "mcp"
+			handlerName: "mcp.streamable_http"
+			policyName: polName
+			summary: "MCP Streamable HTTP / JSON-RPC 2.0 (+ SSE)"
+			isPublic: isPublic
+			publicReason: pubReason
+		}
+		let appRef = self
+		try self.RegisterRoute(postMeta) { ctx, body =>
+			try AuthorizeEndpointRequest(
+				ctx,
+				authMode,
+				"mcp",
+				"mcp.http",
+				p,
+				appRef.GovernancePolicy(),
+				appRef.GovernanceAudit(),
+			)
+			let hdrs = Map[String, String].New()
+			if let .Some(ct) = ctx.Header("Content-Type") {
+				hdrs.Set("Content-Type", ct)
+			}
+			if let .Some(acc) = ctx.Header("Accept") {
+				hdrs.Set("Accept", acc)
+			}
+			if let .Some(orig) = ctx.Header("Origin") {
+				hdrs.Set("Origin", orig)
+			}
+			if let .Some(sid) = ctx.Header("Mcp-Session-Id") {
+				hdrs.Set("Mcp-Session-Id", sid)
+			}
+			let mcpReq = mcp.HttpRequest{
+				method: "POST"
+				path: p
+				headers: hdrs
+				body: body
+			}
+			let mcpResp = adapter.Handle(mcpServer, mcpReq)
+			let outHdrs = DefaultSecurityHeaders("", appRef.Config().env == tcore.AppEnv.Prod)
+			var outCt = "application/json; charset=utf-8"
+			for k in mcpResp.headers.Keys() {
+				if let .Some(v) = mcpResp.headers.Get(k) {
+					if tcore.AsciiEqualFold(k, "content-type") {
+						outCt = v
+					} else {
+						outHdrs.Set(k, v)
+					}
+				}
+			}
+			.Ok(ArborResponse{
+				status: mcpResp.status
+				contentType: outCt
+				headers: outHdrs
+				body: mcpResp.body
+			})
+		}
+
+		// Register OPTIONS preflight / discovery handler for the same MCP endpoint.
+		let optMeta = RouteMeta{
+			method: "OPTIONS"
+			path: p
+			moduleName: "mcp"
+			handlerName: "mcp.options"
+			summary: "MCP OPTIONS discovery"
+			isPublic: true
+			publicReason: "MCP CORS/Allow discovery"
+		}
+		try self.RegisterRoute(optMeta) { ctx, _body =>
+			let hdrs = Map[String, String].New()
+			if let .Some(orig) = ctx.Header("Origin") {
+				hdrs.Set("Origin", orig)
+			}
+			let mcpResp = adapter.Handle(mcpServer, mcp.HttpRequest{
+				method: "OPTIONS"
+				path: p
+				headers: hdrs
+				body: ""
+			})
+			let outHdrs = DefaultSecurityHeaders("", appRef.Config().env == tcore.AppEnv.Prod)
+			for k in mcpResp.headers.Keys() {
+				if let .Some(v) = mcpResp.headers.Get(k) {
+					if !tcore.AsciiEqualFold(k, "content-type") {
+						outHdrs.Set(k, v)
+					}
+				}
+			}
+			.Ok(ArborResponse{
+				status: mcpResp.status
+				contentType: ""
+				headers: outHdrs
+				body: mcpResp.body
+			})
+		}
+		.Ok(.())
+	}
+}

@@ -1,0 +1,9 @@
+//! `LIN_MEMLIMIT` environment lookup hook (`BuildTarget.HAS_PROCESS`).
+
+@file:When(BuildTarget.HAS_PROCESS)
+
+import std.os
+
+internal fun LookupLinMemLimitEnv() -> ?String {
+	os.LookupEnv("LIN_MEMLIMIT")
+}

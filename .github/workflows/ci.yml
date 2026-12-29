@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  LIN_VERSION: "0.22.0-rc.1"
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lin (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          LIN_NO_MODIFY_PATH=1 LIN_VERSION="$LIN_VERSION" curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
+          echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
+
+      - name: Install Lin (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:LIN_NO_MODIFY_PATH = "1"
+          $env:LIN_VERSION = "${{ env.LIN_VERSION }}"
+          irm https://linlang-dev.github.io/lin/install.ps1 | iex
+          "$HOME\.lin\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify toolchain
+        run: lin --version
+
+      - name: Fetch dependencies
+        run: lin fetch .
+
+      - name: Format check
+        run: lin fmt --check .
+
+      - name: Check default (starter)
+        run: lin check --deny-warnings --include-tests .
+
+      - name: Check CLI
+        run: lin check --deny-warnings --include-tests ./cmd/arbor
+
+      - name: Check minimal core
+        run: lin check --deny-warnings --features "" .
+
+      - name: Check minimal core (wasm32-wasi)
+        run: lin check --target wasm32-wasi --deny-warnings --features "" .
+
+      - name: Check LEGO features
+        run: lin check --deny-warnings --features lego .
+
+      - name: Check examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ex in examples/01_hello_starter.lin examples/02_smart_http_server.lin examples/03_crud_auth_policy.lin examples/05_controller_4in1.lin; do
+            echo "==> $ex"
+            lin check --deny-warnings "$ex"
+          done
+          echo "==> examples/04_lego_features.lin (--features lego)"
+          lin check --deny-warnings --features lego examples/04_lego_features.lin
+
+      - name: Test default (starter)
+        run: lin test --no-cache -j 1 .
+
+      - name: Test CLI
+        run: lin test --no-cache -j 1 ./cmd/arbor
+
+      - name: Test LEGO features
+        run: lin test --no-cache -j 1 --features lego .
+
+      - name: Race tests (Linux)
+        if: runner.os == 'Linux'
+        run: lin test --no-cache -j 1 --race .

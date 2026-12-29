@@ -1,0 +1,310 @@
+//! Concise, guardrail-preserving route registration ergonomics (`Get`/`Post`/`Put`/`Patch`/`Delete`,
+//! `GetPublic`/`PostPublic`, and `RouteGroup`) for `ArborApp`.
+//!
+//! Strictly upholds `ARBOR001`: every protected route requires a non-empty `policyName` and every
+//! public route requires a non-empty `publicReason` — zero silent auth bypasses.
+
+import std.strings
+import arbor.core as tcore
+
+/// Scoped route prefix & middleware builder created via `app.Group(prefix, moduleName)`.
+pub struct RouteGroup {
+	app: ArborApp
+	prefix: String
+	moduleName: String
+	middlewares: List[ArborMiddleware]
+}
+
+fun NormalizeGroupPrefix(raw: String) -> String {
+	var p = raw.Trim()
+	if p.Len() == 0 || p == "/" {
+		return ""
+	}
+	if !p.StartsWith("/") {
+		p = "/" + p
+	}
+	for p.Len() > 1 && p.EndsWith("/") {
+		p = p.Slice(0, p.Len() - 1)
+	}
+	p
+}
+
+fun JoinRoutePaths(prefix: String, subPath: String) -> String {
+	let p = NormalizeGroupPrefix(prefix)
+	let s = subPath.Trim()
+	if s.Len() == 0 || s == "/" {
+		return if p.Len() > 0 { p } else { "/" }
+	}
+	let normSub = if s.StartsWith("/") { s } else { "/" + s }
+	if p.Len() == 0 {
+		return normSub
+	}
+	p + normSub
+}
+
+fun IsVersionSegment(seg: String) -> Bool {
+	let bs = seg.Bytes()
+	if bs.Len() < 2 || (bs[0] != b'v' && bs[0] != b'V') {
+		return false
+	}
+	var i: I64 = 1
+	for i < bs.Len() {
+		if bs[i] < b'0' || bs[i] > b'9' {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun DeriveRouteMetaIdentity(method: String, path: String, explicitModule: String) -> struct(String, String) {
+	let parts = path.Split("/")
+	var inferredMod = explicitModule.Trim()
+	let slugSb = StringBuilder.WithCapacity(32)
+	var hasParam = false
+	var i: I64 = 0
+	for i < parts.Len() {
+		let seg = parts[i]
+		if seg.Len() > 0 {
+			let isParam = seg.StartsWith(":") || (seg.StartsWith("{") && seg.EndsWith("}"))
+			if isParam {
+				hasParam = true
+			} else if inferredMod.Len() == 0 && seg != "api" && !IsVersionSegment(seg) {
+				inferredMod = seg
+			}
+			if slugSb.Len() > 0 {
+				slugSb.AppendByte(b'_')
+			}
+			if seg.StartsWith(":") {
+				slugSb.Append("by_")
+				slugSb.Append(seg.Slice(1, seg.Len()))
+			} else if seg.StartsWith("{") && seg.EndsWith("}") && seg.Len() >= 2 {
+				slugSb.Append("by_")
+				slugSb.Append(seg.Slice(1, seg.Len() - 1))
+			} else {
+				slugSb.Append(seg)
+			}
+		}
+		i += 1
+	}
+	if inferredMod.Len() == 0 {
+		inferredMod = "core"
+	}
+	let slug = slugSb.Build()
+	let action = if slug.Len() == 0 {
+		method.ToAsciiLower() + "_root"
+	} else if hasParam {
+		method.ToAsciiLower() + "_" + slug
+	} else {
+		method.ToAsciiLower() + "_" + slug
+	}
+	.(inferredMod, inferredMod + "." + action)
+}
+
+fun BuildProtectedMeta(
+	method: String,
+	path: String,
+	policyName: String,
+	explicitModule: String,
+) -> RouteMeta ! tcore.ArborError {
+	let pol = policyName.Trim()
+	if pol.Len() == 0 {
+		return .Err(tcore.ArborError.InvalidConfig("ARBOR001", "arbor: route " + method + " " + path +
+			" must declare a non-empty policyName (use GetPublic/PostPublic with publicReason for public routes)"))
+	}
+	let .(modName, handlerName) = DeriveRouteMetaIdentity(method, path, explicitModule)
+	.Ok(RouteMeta{
+		method: method
+		path: path
+		moduleName: modName
+		handlerName: handlerName
+		policyName: pol
+		summary: method + " " + path
+		isPublic: false
+	})
+}
+
+fun BuildPublicMeta(
+	method: String,
+	path: String,
+	publicReason: String,
+	explicitModule: String,
+) -> RouteMeta ! tcore.ArborError {
+	let reason = publicReason.Trim()
+	if reason.Len() == 0 {
+		return .Err(tcore.ArborError.InvalidConfig(
+			"ARBOR001",
+			"arbor: public route " + method + " " + path + " must declare a non-empty publicReason",
+		))
+	}
+	let .(modName, handlerName) = DeriveRouteMetaIdentity(method, path, explicitModule)
+	.Ok(RouteMeta{
+		method: method
+		path: path
+		moduleName: modName
+		handlerName: handlerName
+		policyName: ""
+		summary: method + " " + path
+		isPublic: true
+		publicReason: reason
+	})
+}
+
+def ArborApp {
+	/// Creates a scoped `RouteGroup` sharing `prefix` and OpenAPI `moduleName`.
+	pub fun Group(self, prefix: String, moduleName: String) -> RouteGroup {
+		RouteGroup{
+			app: self
+			prefix: NormalizeGroupPrefix(prefix)
+			moduleName: moduleName.Trim()
+			middlewares: []
+		}
+	}
+
+	/// Registers a public `GET` route with explicit `publicReason` (`ARBOR001` enforced).
+	pub fun GetPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildPublicMeta("GET", path, publicReason, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a public `POST` route with explicit `publicReason` (`ARBOR001` enforced).
+	pub fun PostPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildPublicMeta("POST", path, publicReason, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a policy-protected `GET` route (`ARBOR001` requires non-empty `policyName`).
+	pub fun Get(self, path: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("GET", path, policyName, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a policy-protected `POST` route (`ARBOR001` requires non-empty `policyName`).
+	pub fun Post(self, path: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("POST", path, policyName, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a policy-protected `PUT` route (`ARBOR001` requires non-empty `policyName`).
+	pub fun Put(self, path: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("PUT", path, policyName, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a policy-protected `PATCH` route (`ARBOR001` requires non-empty `policyName`).
+	pub fun Patch(self, path: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("PATCH", path, policyName, "")
+		self.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a policy-protected `DELETE` route (`ARBOR001` requires non-empty `policyName`).
+	pub fun Delete(self, path: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let meta = try BuildProtectedMeta("DELETE", path, policyName, "")
+		self.RegisterRoute(meta, handler)
+	}
+}
+
+def RouteGroup {
+	/// Appends a middleware executed on every route registered through this group (outermost first).
+	pub fun Use(self, mw: ArborMiddleware) -> RouteGroup {
+		let nextMws = List[ArborMiddleware].WithCapacity(self.middlewares.Len() + 1)
+		var i: I64 = 0
+		for i < self.middlewares.Len() {
+			nextMws.Push(self.middlewares[i])
+			i += 1
+		}
+		nextMws.Push(mw)
+		RouteGroup{
+			app: self.app
+			prefix: self.prefix
+			moduleName: self.moduleName
+			middlewares: nextMws
+		}
+	}
+
+	/// Creates a nested sub-group inheriting this group's prefix and middlewares.
+	pub fun Group(self, subPrefix: String, subModule: String) -> RouteGroup {
+		let modName = if subModule.Trim().Len() > 0 {
+			subModule.Trim()
+		} else {
+			self.moduleName
+		}
+		RouteGroup{
+			app: self.app
+			prefix: NormalizeGroupPrefix(JoinRoutePaths(self.prefix, subPrefix))
+			moduleName: modName
+			middlewares: self.middlewares
+		}
+	}
+
+	fun RegisterInGroup(self, meta: RouteMeta, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		if self.middlewares.Len() > 0 {
+			return self.app.RegisterRouteWithMiddlewares(meta, self.middlewares, handler)
+		}
+		self.app.RegisterRoute(meta, handler)
+	}
+
+	/// Registers a public `GET` route under this group's prefix (`ARBOR001` enforced).
+	pub fun GetPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildPublicMeta("GET", full, publicReason, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a public `POST` route under this group's prefix (`ARBOR001` enforced).
+	pub fun PostPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildPublicMeta("POST", full, publicReason, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a policy-protected `GET` route under this group's prefix (`ARBOR001` enforced).
+	pub fun Get(self, subPath: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("GET", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a policy-protected `POST` route under this group's prefix (`ARBOR001` enforced).
+	pub fun Post(self, subPath: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("POST", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a policy-protected `PUT` route under this group's prefix (`ARBOR001` enforced).
+	pub fun Put(self, subPath: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("PUT", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a policy-protected `PATCH` route under this group's prefix (`ARBOR001` enforced).
+	pub fun Patch(self, subPath: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("PATCH", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a policy-protected `DELETE` route under this group's prefix (`ARBOR001` enforced).
+	pub fun Delete(self, subPath: String, policyName: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		let meta = try BuildProtectedMeta("DELETE", full, policyName, self.moduleName)
+		self.RegisterInGroup(meta, handler)
+	}
+
+	/// Registers a single-port RFC 6455 WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
+	pub fun Ws(self, subPath: String, authMode: EndpointAuthMode, handler: WsHandler) -> Unit ! tcore.ArborError {
+		let full = JoinRoutePaths(self.prefix, subPath)
+		var opts = WsRouteOptions.Default()
+		if self.moduleName.Len() > 0 {
+			opts.moduleName = self.moduleName
+		}
+		self.app.WsWithOptions(full, authMode, opts, handler)
+	}
+
+	/// Registers an explicitly public single-port WebSocket endpoint under this group's prefix (`ARBOR001` enforced).
+	pub fun WsPublic(self, subPath: String, publicReason: String, handler: WsHandler) -> Unit ! tcore.ArborError {
+		self.Ws(subPath, EndpointAuthMode.Public(publicReason), handler)
+	}
+}

@@ -1,0 +1,127 @@
+//! `arbor 0.4.0` Lin-Native Masterpiece showcase:
+//! - Compile-time zero-reflection `@Controller`, `@Get`, `@Post`, `@Ws`, `@McpTool`, `@Policy`, `@Public`, `@Audit`, `@Summary`
+//! - Single-Port 4-in-1 Server (HTTP REST + WebSocket + SSE + MCP on ONE port)
+//! - `@Embed` zero-I/O single-binary SPA bundle (`RegisterEmbeddedDir`)
+//! - `std.hot` Ed25519 Signed Live-Reload (`HotReloadManager` + guarded `/_admin/hot`)
+//!
+//! Run: `lin check --deny-warnings examples/05_controller_4in1.lin`
+
+import core.embed
+import dep_mcp as mcp
+import std.crypto
+import arbor
+
+@Embed("assets/**/*")
+const WEB_UI_FS: embed.Fs
+
+@arbor.Controller(prefix: "/api/v1/orders", moduleName: "orders")
+struct OrdersController {
+	region: String = "cn-hangzhou"
+}
+
+def OrdersController {
+	@arbor.Get("/:id")
+	@arbor.Policy("orders:read")
+	@arbor.Summary("Fetch order detail by ID")
+	pub fun GetOrder(self, ctx: dyn arbor.RequestContext, _body: String) -> arbor.ArborResponse ! arbor.ArborError {
+		let id = ctx.Param("id") ?? "0"
+		.Ok(arbor.ArborResponse.Json(200, #"{"id":""# + id + #"","region":""# + self.region + "\"}"))
+	}
+
+	@arbor.Post("/")
+	@arbor.Policy("orders:create")
+	@arbor.Audit(action: "order.create")
+	@arbor.Summary("Create an order with tamper-evident audit trail")
+	pub fun CreateOrder(self, _ctx: dyn arbor.RequestContext, body: String) -> arbor.ArborResponse ! arbor.ArborError {
+		.Ok(arbor.ArborResponse.Json(
+			201,
+			#"{"created":true,"region":""# + self.region + #"","bytes":"# + body.Len().ToString() + "}",
+		))
+	}
+
+	@arbor.Ws(path: "/live", subprotocol: "orders.v1")
+	@arbor.Policy("orders:stream")
+	pub fun LiveStream(self, sess: arbor.WsSession, ev: arbor.WsEvent) {
+		match ev {
+			.Text(msg) => _ = sess.SendText(self.region + ":" + msg)
+			_ => {}
+		}
+	}
+
+	@arbor.McpTool(name: "lookup_order", description: "Look up an order by ID")
+	@arbor.Policy("mcp:orders")
+	pub fun LookupOrderTool(self, args: mcp.ToolDef) -> String {
+		self.region + ":" + args.name
+	}
+}
+
+fun BuildMasterpieceApp() -> arbor.ArborApp ! arbor.ArborError {
+	let profile = try arbor.StandardProfile.FromMasterSecret("demo-k1", "0123456789abcdef0123456789abcdef")
+	let policy = arbor.PolicyEngine.New(false)
+	policy.Grant("operator", "orders", "read", false)
+	policy.Grant("operator", "orders", "create", false)
+	policy.Grant("operator", "orders", "stream", false)
+	policy.Grant("operator", "mcp", "invoke", false)
+	policy.Grant("ops_admin", "ops", "hot_reload", false)
+	let audit = arbor.AuditChain.New(profile, "demo-k1")
+
+	let app = try arbor.ArborApp.Default()
+	app.ConfigureGovernance(.Some(policy), .Some(audit))
+	app.Use(arbor.RequestTimingMiddleware())
+	app.Use(arbor.CorsMiddleware(arbor.CorsConfig.Default()))
+
+	// 1. Zero-I/O @Embed SPA bundle
+	try app.RegisterEmbeddedDir("/ui", WEB_UI_FS, arbor.EmbeddedMountOptions.Spa("assets"))
+
+	// 2. REST + SSE on the SAME port
+	let ctrl = OrdersController{}
+	let orders = app.Group("/api/v1/orders", "orders")
+	try orders.Get("/:id", "orders:read", (ctx, body) => ctrl.GetOrder(ctx, body))
+	try orders.Post("/", "orders:create", (ctx, body) => ctrl.CreateOrder(ctx, body))
+	try app.GetPublic("/events", "server-sent events stream") { _ctx, _body =>
+		let frame = try arbor.FormatSseFrame("status", "1", #"{"ok":true}"#, 3000)
+		.Ok(arbor.ArborResponse{
+			status: 200
+			contentType: "text/event-stream; charset=utf-8"
+			headers: arbor.DefaultSecurityHeaders("", false)
+			body: frame + arbor.SseHeartbeatFrame()
+		})
+	}
+
+	// 3. Single-port RFC 6455 WebSocket on the SAME port
+	try orders.Ws("/live", .Policy("orders:stream"), (sess, ev) => ctrl.LiveStream(sess, ev))
+
+	// 4. Single-port MCP Streamable HTTP / JSON-RPC 2.0 + SSE on the SAME port
+	let mcpSrv = mcp.McpServer.New(
+		mcp.Implementation{ name: "arbor-orders-mcp"; version: arbor.VERSION },
+		mcp.McpLimits.Default(),
+	)
+	if let .Err(e) = mcpSrv.RegisterTool(
+		mcp.ToolDef{ name: "ping"; description: "Health ping tool" },
+		_args => .Ok(mcp.ToolResult.Text("pong:" + ctrl.region)),
+	) {
+		return .Err(arbor.ArborError.Internal("MCP_INIT", e.ToString()))
+	}
+	try app.MountMcp("/mcp", mcpSrv, .Policy("mcp:invoke"))
+
+	// 5. std.hot Ed25519 Signed Live-Reload + guarded /_admin/hot routes
+	let seed: Array[U8, 32] = Array.Zero()
+	let pubKey = crypto.Ed25519PublicKey(seed)
+	let hotMgr = try arbor.HotReloadManager.New(arbor.HotReloadConfig.ProdSigned(pubKey), .Some(audit))
+	try hotMgr.RegisterAdminRoutes(app, "ops:hot_reload")
+
+	app.MarkReady()
+	.Ok(app)
+}
+
+fun Main() {
+	let app = match BuildMasterpieceApp() {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("init failed: " + e.ToString())
+			return
+		}
+	}
+	Println("arbor " + arbor.VERSION + " 4-in-1 app ready: routes=" + app.Routes().Len().ToString() +
+		", ws=" + app.WsRoutes().Len().ToString())
+}

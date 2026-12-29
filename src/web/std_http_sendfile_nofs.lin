@@ -1,0 +1,11 @@
+//! No-FS `SendFile` fallback stub for `StdHttpAdapter` (`BuildTarget.HAS_NET && !BuildTarget.HAS_FS`).
+
+@file:When(BuildTarget.HAS_NET && !BuildTarget.HAS_FS)
+
+import std.http
+import arbor.core as tcore
+
+internal fun SendFileFallbackToStdHttp(_resp: ArborResponse, _spec: FileResponseSpec) -> http.Response {
+	let err = tcore.ArborError.Internal("SENDFILE_UNSUPPORTED", "arbor: filesystem not available on this target")
+	ArborResponseToStdHttp(ProblemResponse(err, "", "", false))
+}
