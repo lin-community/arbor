@@ -3,26 +3,52 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>arbor 0.4.0 · Lin-Native 4-in-1 Full-Stack Web Framework</title>
-  <meta name="description" content="Lin-native, stateless-first full-stack web framework (v0.4.0) featuring Single-Port 4-in-1 (HTTP + WebSocket + SSE + MCP), compile-time zero-reflection @Controller/@Get/@Ws/@McpTool + std.gen, std.hot Ed25519 signed live-reload, @Embed single-binary SPA, smart-http zero-copy SendFile (159k p=1 / 264k p=16 RPS on 23 MB RSS), and ARBOR001-ARBOR010 guardrails.">
+  <title>Arbor · A full-stack web framework for Lin</title>
+  <meta name="description" content="Build a web service with Arbor and Lin. Serve HTTP, WebSocket, SSE and MCP on one port, browse examples and configure your lin.toml.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Arbor · A full-stack web framework for Lin">
+  <meta property="og:description" content="Build a Lin service with HTTP, WebSocket, SSE and MCP on one port. Embed your frontend and ship a single native binary.">
+  <meta property="og:url" content="https://lin-community.github.io/arbor/">
+  <meta property="og:image" content="https://lin-community.github.io/arbor/assets/arbor-night.webp">
+  <meta property="og:image:width" content="800">
+  <meta property="og:image:height" content="336">
+  <meta property="og:image:alt" content="A blue mushroom at the window of a lantern-lit treehouse by a mountain lake.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="assets/arbor.svg">
+  <link rel="alternate" hreflang="zh-CN" href="?lang=zh">
+  <link rel="alternate" hreflang="en" href="?lang=en">
   <script>
+    const arborPreferenceKeys = { lang: "arbor-doc-lang-v2", theme: "arbor-doc-theme" };
     (() => {
-      const root = document.documentElement;
       const params = new URLSearchParams(location.search);
-      const qTheme = params.get("theme");
-      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      try {
-        const saved = localStorage.getItem("arbor-doc-theme");
-        if (saved === "light" || saved === "dark") theme = saved;
-      } catch {}
-      if (qTheme === "light" || qTheme === "dark") theme = qTheme;
-      root.dataset.theme = theme;
+      const prefers = (key, choices, fallback) => {
+        const value = params.get(key);
+        if (choices.includes(value)) return value;
+        try {
+          const saved = localStorage.getItem(arborPreferenceKeys[key]);
+          if (choices.includes(saved)) return saved;
+        } catch {}
+        return fallback;
+      };
+      const root = document.documentElement;
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      function detectDefaultLang() {
+        const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+        if (languages.some(code => typeof code === "string" && /^zh(?:[-_]|$)/i.test(code.trim()))) return "zh";
+        try {
+          const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (/^Asia\/(Shanghai|Chongqing|Harbin|Urumqi|Hong_Kong|Taipei|Macau)$/i.test(zone)) return "zh";
+        } catch {}
+        return "en";
+      }
+      root.dataset.theme = prefers("theme", ["dark", "light"], dark ? "dark" : "light");
+      root.lang = (prefers("lang", ["zh", "en"]) || detectDefaultLang()) === "zh" ? "zh-CN" : "en";
     })();
   </script>
   <link rel="stylesheet" href="index.css">
 </head>
-<body>
+<body id="top">
+
   <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 10a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1ZM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
     <symbol id="i-tick" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
@@ -38,44 +64,42 @@
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
-    <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm-9 5 9 5 9-5m-9 5v10"/></symbol>
-    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
-    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4M4.93 19.07a10 10 0 1 1 14.14 0"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8m0-5v5h-5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M3 4.5Q7 3 12 5.8 17 3 21 4.5V20q-5-1.5-9 1-4-2.5-9-1ZM12 6v15"/></symbol>
+    <symbol id="i-caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-arrowup" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
   </svg>
 
-  <a class="skip" href="#features" data-i18n="nav.skip">Skip to content</a>
-
+  <a class="skip" href="#quickstart" data-i18n="nav.skip">Skip to content</a>
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="#quickstart">
-        <img class="brand-logo" src="assets/arbor.svg" width="30" height="30" alt="">
-        <span class="brand-word">arbor</span>
-        <span class="brand-ver">v0.4.0</span>
+      <a class="brand" href="#top">
+        <img src="assets/arbor.svg" width="34" height="34" alt="">arbor
       </a>
-      <nav class="main-nav" id="mainNav" aria-label="Primary">
+      <nav class="main-nav" id="mainNav" aria-label="Primary" data-label="nav.label">
         <a href="#quickstart" data-i18n="nav.quickstart">Quickstart</a>
-        <a href="#capabilities" data-i18n="nav.capabilities">Capabilities</a>
-        <a href="#builder" data-i18n="nav.builder">Builder</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">Protocols</a>
+        <a href="#showcase" data-i18n="nav.showcase">Examples</a>
+        <a href="#builder" data-i18n="nav.builder">Features</a>
         <a href="#benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
         <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
-        <a href="#cli" data-i18n="nav.cli">CLI &amp; Docs</a>
+        <a href="#cli" data-i18n="nav.cli">CLI</a>
       </nav>
       <div class="header-actions">
-        <button class="lang-btn" id="langBtn" type="button" aria-label="Switch language">
+        <button class="lang-btn" id="langBtn" type="button" aria-label="简体中文">
           <svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg>
           <span id="langLabel">中文</span>
         </button>
-        <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle theme">
+        <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle theme" data-label="nav.theme">
           <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
           <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
         </button>
-        <a class="icon-btn github-btn" href="https://github.com/lin-community/arbor" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub">
+        <a class="icon-btn github-btn" href="https://github.com/lin-community/arbor" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
           </svg>
         </a>
-        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="mainNav">
+        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Toggle menu" data-label="nav.menu" aria-expanded="false" aria-controls="mainNav">
           <svg class="icon icon-menu" aria-hidden="true"><use href="#i-menu"></use></svg>
           <svg class="icon icon-close" aria-hidden="true"><use href="#i-close"></use></svg>
         </button>
@@ -84,430 +108,356 @@
   </header>
 
   <main>
-    <!-- HERO / QUICKSTART -->
-    <section id="quickstart" class="hero">
-      <div class="hero-backdrop" aria-hidden="true">
-        <div class="hero-grid"></div>
-        <div class="hero-glow"></div>
-        <div class="hero-rail"></div>
-      </div>
-
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-scene" aria-hidden="true"></div>
       <div class="container hero-inner">
-        <div class="hero-copy">
-          <div class="badge-row">
-            <span class="pill pill-release">
-              <span class="pulse-dot" aria-hidden="true"></span>
-              <span data-i18n="hero.release">v0.4.0 &middot; 4-in-1 &amp; Zero-Reflection</span>
-            </span>
-            <span class="pill" data-i18n="hero.badge">Lin &ge; 0.22.0 &middot; Apache-2.0</span>
+        <a class="version" href="https://github.com/lin-community/arbor/tree/0.4.0" target="_blank" rel="noopener noreferrer">
+          <span class="signal"></span>Arbor 0.4.0 <svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg>
+        </a>
+        <h1 id="headline">
+          <span lang="en">Build full-stack<br>apps with <em>Lin</em></span>
+          <span lang="zh-CN">用 <em>Lin</em> 构建<br>全栈 Web 应用</span>
+        </h1>
+        <p class="hero-lead" data-i18n="hero.lead">Arbor brings routing, authentication and database migrations to Lin. Embed your frontend and ship the whole app as a single native binary.</p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#quickstart"><span data-i18n="nav.quickstart">Quickstart</span><svg aria-hidden="true" class="icon"><use href="#i-arrow"></use></svg></a>
+          <button type="button" class="cmd-chip" data-label="hero.copy" aria-label="Copy lin add lin-community/arbor">
+            <span class="prompt" aria-hidden="true">$</span>
+            <code>lin add lin-community/arbor</code>
+            <svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature-band" id="features" aria-label="Features" data-label="nav.features">
+      <div class="container feature-grid">
+        <a class="feature" href="#capabilities">
+          <h2><svg aria-hidden="true" class="icon"><use href="#i-bolt"></use></svg><span data-i18n="hl.1.title">One port</span></h2>
+          <p data-i18n="hl.1.desc">Serve HTTP, WebSocket, SSE and MCP from the same Arbor app.</p>
+        </a>
+        <a class="feature" href="#builder">
+          <h2><svg aria-hidden="true" class="icon"><use href="#i-layers"></use></svg><span data-i18n="hl.2.title">Modular builds</span></h2>
+          <p data-i18n="hl.2.desc">Choose a preset and add the database, queue or AI features you need.</p>
+        </a>
+        <a class="feature" href="#showcase">
+          <h2><svg aria-hidden="true" class="icon"><use href="#i-code"></use></svg><span data-i18n="hl.3.title">Static routes</span></h2>
+          <p data-i18n="hl.3.desc">Generate routes from @Controller and @Get without runtime reflection.</p>
+        </a>
+        <a class="feature" href="#cli">
+          <h2><svg aria-hidden="true" class="icon"><use href="#i-shield"></use></svg><span data-i18n="hl.4.title">AI collaboration</span></h2>
+          <p data-i18n="hl.4.desc">Run arbor check on generated code to review policies, SQL and module boundaries.</p>
+        </a>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="quick-layout">
+          <div>
+            <div class="section-title">
+              <span class="eyebrow">01 / QUICKSTART</span>
+              <h2 data-i18n="start.title">Start a web server</h2>
+            </div>
+            <p class="section-sub" data-i18n="start.sub">Register a public GET route and read a name from its path.</p>
+            <ol class="steps">
+              <li>
+                <h3 data-i18n="start.setup">Create a Lin project</h3>
+                <a class="inline-link" href="https://linlang-dev.github.io/lin/" target="_blank" rel="noopener noreferrer"><span data-i18n="start.requires">Install Lin ≥ 0.22.0-rc.1</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+                <div class="command-block">
+                  <pre><code>lin init treehouse
+cd treehouse
+lin add lin-community/arbor</code></pre>
+                  <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
+                </div>
+              </li>
+              <li>
+                <h3 data-i18n="start.save">Save the example as hello.lin</h3>
+                <p data-i18n="start.file">Place it next to lin.toml in the project root.</p>
+              </li>
+              <li>
+                <h3 data-i18n="start.run">Start the server</h3>
+                <p data-i18n="start.open">Open the URL in your browser while the server is running.</p>
+                <div class="command-block">
+                  <pre><code>lin run hello.lin</code></pre>
+                  <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
+                </div>
+              </li>
+            </ol>
           </div>
-
-          <h1 data-i18n="hero.title">Full-stack web engineering, rooted in Lin.</h1>
-
-          <p class="hero-lead" data-i18n="hero.lead">
-            AI-native, stateless-first full-stack web framework uniting smart-http throughput, opt-in LEGO adapters, hardened /_install setup, zero-CDN /_docs OpenAPI 3.1 UI, and ARBOR001&ndash;ARBOR010 static guardrails.
-          </p>
-
-          <div class="hero-actions">
-            <a class="btn primary" href="#builder">
-              <span data-i18n="hero.ctaPrimary">Build Your Stack</span>
-              <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
-            </a>
-            <button class="cmd-chip" type="button" data-copy="arbor new hello-app --preset starter --ui html --db lindb">
-              <span class="prompt">$</span>
-              <code>arbor new hello-app</code>
-              <span class="cmd-copy-state" aria-hidden="true">
-                <svg class="icon icon-copy"><use href="#i-copy"></use></svg>
-                <svg class="icon icon-tick"><use href="#i-tick"></use></svg>
-              </span>
-            </button>
-          </div>
-
-          <div class="kpi-strip" aria-label="Key verified metrics">
-            <div class="kpi-pill">
-              <strong class="kpi-num kpi-sky">159k</strong>
-              <span class="kpi-label" data-i18n="kpi.p1">p=1 RPS Keep-Alive</span>
+          <div class="code-window quick-code">
+            <div class="window-head">
+              <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-code"></use></svg>hello.lin</span>
+              <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
             </div>
-            <div class="kpi-pill">
-              <strong class="kpi-num kpi-indigo">264k</strong>
-              <span class="kpi-label" data-i18n="kpi.p16">p=16 RPS Pipelined</span>
+            <pre class="code-body" id="helloCode" tabindex="0"><code>import arbor
+
+fun Main() {
+    let app = arbor.New()
+    app.Public("/hello/:name") { ctx =&gt;
+        arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
+    }
+    app.Listen(8080)
+}</code></pre>
+            <div class="run-output visit">
+              <span data-i18n="start.visit">Local URL</span>
+              <a href="http://127.0.0.1:8080/hello/Lin" target="_blank" rel="noopener noreferrer"><code>http://127.0.0.1:8080/hello/Lin</code><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
             </div>
-            <div class="kpi-pill">
-              <strong class="kpi-num kpi-emerald">23 MB</strong>
-              <span class="kpi-label" data-i18n="kpi.rss">Peak p=1 RSS</span>
-            </div>
-            <div class="kpi-pill">
-              <strong class="kpi-num kpi-amber">0</strong>
-              <span class="kpi-label" data-i18n="kpi.deps">External Runtime Deps</span>
+            <div class="run-output">
+              <span data-i18n="start.result">Response</span>
+              <code>Hello, Lin!</code>
             </div>
           </div>
         </div>
+      </div>
+    </section>
 
-        <div class="hero-preview">
-          <div class="code-window">
-            <div class="window-head">
-              <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-              <div class="window-tabs" role="tablist" aria-label="Quickstart preview">
-                <button type="button" class="win-tab active" role="tab" aria-selected="true" data-hero-tab="app">
-                  <svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg>
-                  <span>hello.lin</span>
-                </button>
-                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="controller">
-                  <svg class="icon" aria-hidden="true"><use href="#i-bolt"></use></svg>
-                  <span>controller.lin</span>
-                </button>
-                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="crud">
-                  <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>
-                  <span>orders.lin</span>
-                </button>
-                <button type="button" class="win-tab" role="tab" aria-selected="false" data-hero-tab="cli">
-                  <svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg>
-                  <span data-i18n="hero.tabCli">Terminal</span>
-                </button>
-              </div>
-              <button class="copy-btn" id="heroCopyBtn" type="button">
-                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
-                <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
-                <span data-i18n="common.copy">Copy</span>
+    <section class="section alternate" id="capabilities">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="eyebrow">02 / ONE PORT</span>
+            <h2 data-i18n="ports.title">Four ways to connect</h2>
+          </div>
+          <a class="inline-link" href="https://github.com/lin-community/arbor/blob/main/examples/05_controller_4in1.lin" target="_blank" rel="noopener noreferrer"><span data-i18n="ports.source">Combined example</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+        </div>
+        <div class="protocol-layout">
+          <div>
+            <p class="protocol-intro" data-i18n="ports.intro">Register each route on the same ArborApp, then call app.Listen(8080) once. The default starter preset includes WebSocket and MCP.</p>
+            <div class="protocol-tabs" role="tablist" aria-orientation="vertical" data-label="ports.tablist" aria-label="Connection types">
+              <button type="button" id="port-http" role="tab" data-protocol="http" aria-selected="true" aria-controls="protocolPanel">
+                <span class="protocol-name">HTTP</span>
+                <code>/status</code>
+                <span class="protocol-desc" data-i18n="ports.http">Public JSON endpoint</span>
+                <svg aria-hidden="true" class="icon"><use href="#i-arrow"></use></svg>
+              </button>
+              <button type="button" id="port-ws" role="tab" data-protocol="ws" aria-selected="false" aria-controls="protocolPanel">
+                <span class="protocol-name">WebSocket</span>
+                <code>/live</code>
+                <span class="protocol-desc" data-i18n="ports.ws">Two-way messages</span>
+                <svg aria-hidden="true" class="icon"><use href="#i-arrow"></use></svg>
+              </button>
+              <button type="button" id="port-sse" role="tab" data-protocol="sse" aria-selected="false" aria-controls="protocolPanel">
+                <span class="protocol-name">SSE</span>
+                <code>/events</code>
+                <span class="protocol-desc" data-i18n="ports.sse">Server-sent events</span>
+                <svg aria-hidden="true" class="icon"><use href="#i-arrow"></use></svg>
+              </button>
+              <button type="button" id="port-mcp" role="tab" data-protocol="mcp" aria-selected="false" aria-controls="protocolPanel">
+                <span class="protocol-name">MCP</span>
+                <code>/mcp</code>
+                <span class="protocol-desc" data-i18n="ports.mcp">Tools for AI clients</span>
+                <svg aria-hidden="true" class="icon"><use href="#i-arrow"></use></svg>
               </button>
             </div>
-            <pre class="code-body" id="heroCode" tabindex="0"><code></code></pre>
-            <div class="window-foot">
-              <span class="foot-tag" id="heroFootTag"></span>
-              <span class="foot-hint" id="heroFootHint"></span>
+          </div>
+          <div id="protocolPanel" role="tabpanel" aria-labelledby="port-http" tabindex="0">
+            <div class="code-window">
+              <div class="window-head">
+                <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-code"></use></svg><span id="protocolFile"></span></span>
+                <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
+              </div>
+              <pre class="code-body" id="protocolCode" tabindex="0"><code></code></pre>
             </div>
+            <p id="protocolNote"></p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- FEATURES / HIGHLIGHTS -->
-    <section id="features" class="section">
+    <section id="showcase" class="section">
       <div class="container">
         <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="features.eyebrow">Why Arbor</span>
-            <h2 data-i18n="features.title">Precision defaults. Zero bloat in core.</h2>
-            <p class="section-sub" data-i18n="features.sub">Every capability is cleanly isolated behind feature gates and Dependency Inversion traits, compiling to a single native binary or WASM target.</p>
+          <div class="section-title">
+            <span class="eyebrow">03 / EXAMPLES</span>
+            <h2 data-i18n="showcase.title">Arbor in code</h2>
           </div>
+          <a class="inline-link" href="https://github.com/lin-community/arbor/tree/main/examples" target="_blank" rel="noopener noreferrer"><span data-i18n="showcase.view">All examples</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
         </div>
-
-        <div class="feature-grid">
-          <article class="feature-card" data-accent="sky">
-            <div class="icon-badge"><svg class="icon"><use href="#i-bolt"></use></svg></div>
-            <h3 data-i18n="hl.1.title">smart-http Fast Path</h3>
-            <p data-i18n="hl.1.desc">SmartHttpAdapter bridges ArborApp directly onto smart-http with unlimited keep-alive (ka=0), pooled RequestCtx zero-leak isolation, and fast-path /healthz &amp; /readyz probe bypass.</p>
-          </article>
-          <article class="feature-card" data-accent="indigo">
-            <div class="icon-badge"><svg class="icon"><use href="#i-cube"></use></svg></div>
-            <h3 data-i18n="hl.2.title">Opt-In LEGO Adapters</h3>
-            <p data-i18n="hl.2.desc">Zero bytes when disabled. Toggle validator, captcha, authz, webhook, queue, i18n, and report via --features lego or individual flags without bloating core binaries.</p>
-          </article>
-          <article class="feature-card" data-accent="emerald">
-            <div class="icon-badge"><svg class="icon"><use href="#i-shield"></use></svg></div>
-            <h3 data-i18n="hl.3.title">Security &amp; Compliance Ready</h3>
-            <p data-i18n="hl.3.desc">Default-deny PolicyEngine, dual-track Cookie+CSRF &amp; Bearer+Refresh auth, tamper-evident AuditChain, MLPS3 Three-Officer separation, and opt-in GM/T 0024 SM2 TLCP &amp; PQC TLS 1.3.</p>
-          </article>
-          <article class="feature-card" data-accent="amber">
-            <div class="icon-badge"><svg class="icon"><use href="#i-lock"></use></svg></div>
-            <h3 data-i18n="hl.4.title">Hardened /_install &amp; /_docs</h3>
-            <p data-i18n="hl.4.desc">5-layer hardened /_install setup wizard with HMAC-signed install.lock fuse, zero-CDN OpenAPI 3.1 /_docs UI with strict CSP nonce, and zero-dep TypeScript SDK generation.</p>
-          </article>
+        <div class="tabs" id="showcaseTabs" role="tablist" aria-label="Examples" data-label="nav.showcase">
+          <button type="button" id="example-controller" role="tab" aria-controls="examplePanel" aria-selected="true" data-tab="controller" data-i18n="tab.controller">Route attributes</button>
+          <button type="button" id="example-embed" role="tab" aria-controls="examplePanel" aria-selected="false" data-tab="embed" data-i18n="tab.embed">Embedded UI</button>
+          <button type="button" id="example-auth" role="tab" aria-controls="examplePanel" aria-selected="false" data-tab="auth" data-i18n="tab.auth">Authentication</button>
+          <button type="button" id="example-db" role="tab" aria-controls="examplePanel" aria-selected="false" data-tab="db" data-i18n="tab.db">Database</button>
+          <button type="button" id="example-installdocs" role="tab" aria-controls="examplePanel" aria-selected="false" data-tab="installdocs" data-i18n="tab.installdocs">Setup &amp; docs</button>
+          <button type="button" id="example-guardrails" role="tab" aria-controls="examplePanel" aria-selected="false" data-tab="guardrails" data-i18n="tab.guardrails">Static checks</button>
         </div>
-      </div>
-    </section>
-
-    <!-- FULL CAPABILITIES, ZERO-MAGIC PATTERNS & LIGHT-PACK FOOTPRINT -->
-    <section id="capabilities" class="section alternate">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="caps.eyebrow">Under the Hood</span>
-            <h2 data-i18n="caps.title">Full Capabilities &amp; Zero-Magic Patterns</h2>
-            <p class="section-sub" data-i18n="caps.sub">Everything built into arbor&rsquo;s 6 layers—from 4-channel redacted logging and transactional Outbox to compiled radix routing, explicit onion middleware, and 0-byte feature pruning.</p>
+        <div class="showcase-body" id="examplePanel" role="tabpanel" aria-labelledby="example-controller" tabindex="0">
+          <div class="showcase-info">
+            <span class="info-badge" id="showcaseBadge"></span>
+            <h3 id="showcaseHeading"></h3>
+            <p id="showcaseDesc"></p>
+            <ul class="check-list" id="showcasePoints"></ul>
+            <div class="info-source" id="showcaseSource"></div>
           </div>
-          <span class="pill pill-release" data-i18n="caps.badge">Zero Reflection &middot; 12 DIP Traits</span>
-        </div>
-
-        <div class="caps-grid" id="capsGrid"></div>
-
-        <div class="patterns-grid">
-          <div class="aop-card">
-            <div class="card-kicker" data-i18n="aop.kicker">Zero-Magic vs Java AOP</div>
-            <h3 data-i18n="aop.title">Explicit Onion Pipelines, Never Hidden Proxies</h3>
-            <p class="aop-sub" data-i18n="aop.sub">Cross-cutting concerns (CORS, timing, access logs, rate-limits, audit, panic recovery) compose explicitly via app.Use(mw) and group.Use(mw)—compile-time typed, zero reflection, 23 MB RSS.</p>
-            <div class="aop-compare" id="aopCompare"></div>
-          </div>
-
-          <div class="footprint-card">
-            <div class="card-kicker" data-i18n="foot.kicker">Light-Pack Footprint</div>
-            <h3 data-i18n="foot.title">Pay Only for What You Enable</h3>
-            <p class="aop-sub" data-i18n="foot.sub">Unused optional adapters compile out to 0 bytes behind Lin @file:When feature gates—start from a 0-dep WASI core or turn on enterprise compliance on demand.</p>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="foot.col.preset">Preset / Flag</th>
-                    <th data-i18n="foot.col.deps">Optional Deps</th>
-                    <th data-i18n="foot.col.target">Runtime &amp; Footprint</th>
-                  </tr>
-                </thead>
-                <tbody id="footprintRows"></tbody>
-              </table>
+          <div class="code-window">
+            <div class="window-head">
+              <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-code"></use></svg><span id="showcaseFile"></span></span>
+              <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
             </div>
+            <pre class="code-body" id="showcaseCode" tabindex="0"><code></code></pre>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- INTERACTIVE LEGO BUILDER -->
-    <section id="builder" class="section">
+    <section id="builder" class="section alternate">
       <div class="container">
         <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="builder.eyebrow">LEGO Configurator</span>
-            <h2 data-i18n="builder.title">Interactive Stack &amp; Feature Builder</h2>
-            <p class="section-sub" data-i18n="builder.sub">Pick a base preset and toggle optional LEGO, infrastructure, or compliance features to generate your exact lin.toml and CLI commands.</p>
+          <div class="section-title">
+            <span class="eyebrow">04 / CONFIGURATOR</span>
+            <h2 data-i18n="builder.title">Configure Arbor</h2>
           </div>
-          <div class="head-actions">
-            <button class="btn ghost" id="toggleLegoBtn" type="button" data-i18n="builder.addLego">+ Toggle all LEGO (7)</button>
-            <button class="btn secondary" id="resetBuilderBtn" type="button">
-              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-              <span data-i18n="builder.reset">Reset</span>
-            </button>
-          </div>
+          <button class="btn secondary" id="resetBuilderBtn" type="button"><svg aria-hidden="true" class="icon"><use href="#i-refresh"></use></svg><span data-i18n="builder.reset">Reset</span></button>
         </div>
-
         <div class="builder-layout">
           <div class="builder-controls">
-            <div class="control-block">
-              <div class="group-label" data-i18n="builder.step1">1. Choose Base Preset</div>
-              <div class="preset-grid" id="presetButtons" role="radiogroup" aria-label="Base preset">
-                <button type="button" class="preset-card active" data-preset="starter" aria-checked="true" role="radio">
-                  <div class="preset-top">
-                    <strong>starter</strong>
-                    <span class="preset-tag" data-i18n="preset.tag.default">Default</span>
-                  </div>
-                  <p data-i18n="preset.starter">smart-http 4-in-1 (HTTP+WS+SSE+MCP), LinDB/PG/MySQL, ORM, HTML/Loom views, OpenAPI, Auth, Audit</p>
-                </button>
-                <button type="button" class="preset-card" data-preset="pro" aria-checked="false" role="radio">
-                  <div class="preset-top">
-                    <strong>pro</strong>
-                    <span class="preset-tag" data-i18n="preset.tag.full">Enterprise</span>
-                  </div>
-                  <p data-i18n="preset.pro">starter + lego + Redis, S3, OTel, ClickHouse, Jobs, AI, MCP, KB, WS, Micro</p>
-                </button>
-                <button type="button" class="preset-card" data-preset="gov-pqc" aria-checked="false" role="radio">
-                  <div class="preset-top">
-                    <strong>gov-pqc</strong>
-                    <span class="preset-tag" data-i18n="preset.tag.gov">Compliance</span>
-                  </div>
-                  <p data-i18n="preset.gov">starter + MLPS3 Three-Officer, GM/T 0024 SM2 TLCP dual-cert, PQC-hybrid TLS 1.3</p>
-                </button>
-                <button type="button" class="preset-card" data-preset="minimal" aria-checked="false" role="radio">
-                  <div class="preset-top">
-                    <strong>minimal</strong>
-                    <span class="preset-tag" data-i18n="preset.tag.wasm">WASM / Core</span>
-                  </div>
-                  <p data-i18n="preset.minimal">Zero optional deps (core, security, data, web, install only)</p>
-                </button>
+            <fieldset>
+              <legend data-i18n="builder.step1">Choose a preset</legend>
+              <div class="preset-grid" id="presetButtons">
+                <label class="preset-card">
+                  <input type="radio" name="preset" value="starter" checked>
+                  <strong>starter</strong>
+                  <span class="preset-tag" data-i18n="preset.tag.default">Default</span>
+                  <span class="preset-desc" data-i18n="preset.starter">HTTP, WebSocket, SSE, MCP, databases, views and auth.</span>
+                </label>
+                <label class="preset-card">
+                  <input type="radio" name="preset" value="pro">
+                  <strong>pro</strong>
+                  <span class="preset-tag" data-i18n="preset.tag.full">Full stack</span>
+                  <span class="preset-desc" data-i18n="preset.pro">Starter with adapters, jobs, AI, storage and tracing.</span>
+                </label>
+                <label class="preset-card">
+                  <input type="radio" name="preset" value="gov-pqc">
+                  <strong>gov-pqc</strong>
+                  <span class="preset-tag" data-i18n="preset.tag.gov">Compliance</span>
+                  <span class="preset-desc" data-i18n="preset.gov-pqc">Starter with MLPS3, GM-TLCP and hybrid TLS.</span>
+                </label>
+                <label class="preset-card">
+                  <input type="radio" name="preset" value="minimal">
+                  <strong>minimal</strong>
+                  <span class="preset-tag" data-i18n="preset.tag.minimal">Core</span>
+                  <span class="preset-desc" data-i18n="preset.minimal">Core framework with Arbor’s optional features off.</span>
+                </label>
               </div>
+            </fieldset>
+            <div class="group-head">
+              <h3 data-i18n="builder.step2">Optional features</h3>
+              <button type="button" id="toggleLegoBtn" class="text-btn"></button>
             </div>
-
-            <div class="control-block">
-              <div class="group-label" data-i18n="builder.step2">2. Toggle Optional Features</div>
-              <div class="chip-groups" id="featureChipGroups"></div>
-            </div>
+            <div class="chip-groups" id="featureChipGroups"></div>
           </div>
-
           <div class="builder-output">
             <div class="code-window">
               <div class="window-head">
-                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                <span class="window-title">lin.toml</span>
-                <button class="copy-btn" id="copyTomlBtn" type="button">
-                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
-                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
-                  <span data-i18n="common.copy">Copy</span>
-                </button>
+                <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-layers"></use></svg>lin.toml</span>
+                <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
               </div>
               <pre class="code-body" id="tomlOutput" tabindex="0"><code></code></pre>
-            </div>
-
-            <div class="code-window compact">
               <div class="window-head">
-                <span class="window-title" data-i18n="builder.cmdTitle">Verify &amp; Run Commands</span>
-                <button class="copy-btn" id="copyCmdBtn" type="button">
-                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
-                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
-                  <span data-i18n="common.copy">Copy</span>
-                </button>
+                <span class="window-title"><svg aria-hidden="true" class="icon"><use href="#i-terminal"></use></svg><span data-i18n="builder.cmdTitle">Check &amp; run</span></span>
+                <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
               </div>
-              <pre class="code-body" id="checkCmdOutput" tabindex="0"><code></code></pre>
+              <pre class="code-body" id="checkCmdOutput"><code>lin check --deny-warnings .
+lin run .</code></pre>
             </div>
-
-            <div class="summary-card">
-              <div class="summary-head">
-                <span class="summary-title" data-i18n="builder.summaryTitle">Included Capabilities</span>
-                <span class="summary-count" id="summaryCount"></span>
-              </div>
+            <p class="summary-note" data-i18n="builder.sub">In an existing project, replace the Arbor entry under [dependencies]. Run the commands from your project root.</p>
+            <details class="summary-card" open>
+              <summary><span id="summaryCount" aria-live="polite"></span><svg aria-hidden="true" class="icon"><use href="#i-caret"></use></svg></summary>
               <div class="summary-pills" id="summaryPills"></div>
-              <p class="summary-note" id="summaryNote"></p>
-            </div>
+            </details>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- TABBED REAL-CODE SHOWCASE -->
-    <section id="showcase" class="section alternate">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="showcase.eyebrow">Real Code, Verified APIs</span>
-            <h2 data-i18n="showcase.title">Production Patterns in Pure Lin</h2>
-            <p class="section-sub" data-i18n="showcase.sub">Every snippet maps directly to real arbor v0.3 exports in src/ and runnable examples/.</p>
-          </div>
-        </div>
-
-        <div class="showcase-shell">
-          <div class="showcase-tabs" id="showcaseTabs" role="tablist" aria-label="Code showcase">
-            <button type="button" role="tab" aria-selected="true" class="tab-btn active" data-tab="routing" data-i18n="tab.routing">Routing &amp; JSON</button>
-            <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="smarthttp" data-i18n="tab.smarthttp">SmartHttpAdapter</button>
-            <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="auth" data-i18n="tab.auth">Auth &amp; Policy</button>
-            <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="db" data-i18n="tab.db">DB &amp; Migrations</button>
-            <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="installdocs" data-i18n="tab.installdocs">/_install &amp; /_docs</button>
-            <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="guardrails" data-i18n="tab.guardrails">ARBOR001&ndash;010 Guardrails</button>
-          </div>
-
-          <div class="showcase-body" role="tabpanel">
-            <div class="showcase-info">
-              <span class="info-badge" id="showcaseBadge"></span>
-              <h3 id="showcaseHeading"></h3>
-              <p id="showcaseDesc"></p>
-              <ul class="check-list" id="showcasePoints"></ul>
-              <div class="info-source" id="showcaseSource"></div>
-            </div>
-
-            <div class="code-window showcase-code">
-              <div class="window-head">
-                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                <span class="window-title" id="showcaseFile">example.lin</span>
-                <button class="copy-btn" id="showcaseCopyBtn" type="button">
-                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"></use></svg>
-                  <svg class="icon icon-tick" aria-hidden="true"><use href="#i-tick"></use></svg>
-                  <span data-i18n="common.copy">Copy</span>
-                </button>
-              </div>
-              <pre class="code-body" id="showcaseCode" tabindex="0"><code></code></pre>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- INTERACTIVE PERFORMANCE BENCHMARKS -->
     <section id="benchmarks" class="section">
       <div class="container">
         <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="bench.eyebrow">Verified Benchmarks</span>
-            <h2 data-i18n="bench.title">High Throughput, Tiny Footprint</h2>
-            <p class="section-sub" data-i18n="bench.sub">Measured on Apple M6 (12 cores, 32 GiB RAM, macOS), LIN_MAXPROCS=8, -t 4 -c 64, 3 &times; 2 s trials, 0 errors.</p>
+          <div class="section-title">
+            <span class="eyebrow">05 / BENCHMARKS</span>
+            <h2 data-i18n="bench.title">HTTP performance</h2>
           </div>
-          <div class="segmented" role="tablist" aria-label="Benchmark view">
-            <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-bench="p1" data-i18n="bench.tab.p1">p=1 Keep-Alive</button>
-            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-bench="p16" data-i18n="bench.tab.p16">p=16 Pipelining</button>
-            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-bench="rss" data-i18n="bench.tab.rss">Memory (RSS)</button>
+          <div class="segmented" role="tablist" aria-label="Benchmarks" data-label="nav.benchmarks">
+            <button type="button" role="tab" id="bench-p1" aria-controls="benchPanel" aria-selected="true" data-bench="p1" data-i18n="bench.tab.p1">Keep-alive</button>
+            <button type="button" role="tab" id="bench-p16" aria-controls="benchPanel" aria-selected="false" data-bench="p16" data-i18n="bench.tab.p16">Pipelining</button>
+            <button type="button" role="tab" id="bench-rss" aria-controls="benchPanel" aria-selected="false" data-bench="rss" data-i18n="bench.tab.rss">Peak RSS</button>
           </div>
         </div>
-
-        <div class="bench-grid">
-          <div class="bench-chart-card">
+        <div id="benchPanel" class="bench-grid" role="tabpanel" aria-labelledby="bench-p1" tabindex="0">
+          <div class="bench-chart">
             <div class="chart-head">
               <strong id="benchChartTitle"></strong>
-              <span class="chart-hint" id="benchChartHint"></span>
+              <span id="benchChartHint"></span>
             </div>
-            <div class="bench-bars" id="benchBars"></div>
+            <div id="benchBars"></div>
           </div>
-
           <div class="bench-highlights" id="benchHighlights"></div>
         </div>
-
-        <div class="table-wrap bench-table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th data-i18n="bench.col.server">Stack / Endpoint</th>
-                <th class="num" data-i18n="bench.col.p1">p=1 RPS</th>
-                <th class="num" data-i18n="bench.col.p16">p=16 RPS</th>
-                <th class="num" data-i18n="bench.col.p99">P99 (p=1)</th>
-                <th class="num" data-i18n="bench.col.rss">Peak RSS</th>
-              </tr>
-            </thead>
-            <tbody id="benchRows"></tbody>
-          </table>
-        </div>
-
-        <p class="bench-footnote" data-i18n="bench.footnote">
-          Honest note: arbor v0.3 SmartHttpAdapter serves /healthz (511 B JSON + 5 security headers, +89.0% RPS, 7.2&times; lower P99, 10.7&times; lower RSS vs arbor v0.2 std.http ka=100), whereas smart-http and Go net/http references serve a minimal 141 B /ping response.
-        </p>
-      </div>
-    </section>
-
-    <!-- 6-LAYER VISUAL ARCHITECTURE STRIP -->
-    <section id="architecture" class="section alternate">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="arch.eyebrow">Strict Acyclic DAG</span>
-            <h2 data-i18n="arch.title">6-Layer Architecture &middot; Zero Cycles</h2>
-            <p class="section-sub" data-i18n="arch.sub">Unidirectional imports from core upward to opt-in features. High-frequency types re-export from arbor; DIP traits import cleanly from their owning subpackage.</p>
-          </div>
-          <span class="pill pill-ok" data-i18n="arch.badge">0 circular dependencies</span>
-        </div>
-
-        <div class="arch-flow-bar" aria-hidden="true">
-          <span>core</span><i>&rarr;</i>
-          <span>security</span><i>&rarr;</i>
-          <span>data</span><i>&rarr;</i>
-          <span>web</span><i>&rarr;</i>
-          <span>install</span><i>&rarr;</i>
-          <span>features</span>
-        </div>
-
-        <div class="arch-strip" id="archStrip"></div>
-      </div>
-    </section>
-
-    <!-- CLI COMMAND CHEATSHEET & GUARDRAILS -->
-    <section id="cli" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="eyebrow" data-i18n="cli.eyebrow">Developer Workflow</span>
-            <h2 data-i18n="cli.title">CLI Command Cheatsheet &amp; Guardrails</h2>
-            <p class="section-sub" data-i18n="cli.sub">Scaffold vertical slices, verify rolling migrations, enforce ARBOR001&ndash;ARBOR010 invariants, and generate zero-drift internal docs from one CLI.</p>
-          </div>
-        </div>
-
-        <div class="cli-grid" id="cliGrid"></div>
-
-        <details class="guard-details" open>
-          <summary>
-            <span class="guard-summary-left">
-              <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
-              <span data-i18n="guard.summary">ARBOR001&ndash;ARBOR010 Static Guardrails Reference (10 Rules)</span>
-            </span>
-            <span class="pill" data-i18n="guard.cmd">arbor check --strict</span>
-          </summary>
-          <div class="table-wrap">
+        <p class="bench-note" data-i18n="bench.footnote">Both Arbor adapters use /healthz. The smart-http run serves 511 B of JSON and five security headers. The /ping references return just 141 B.</p>
+        <details class="table-details">
+          <summary><span data-i18n="bench.raw">Test conditions and raw data</span><svg aria-hidden="true" class="icon"><use href="#i-caret"></use></svg></summary>
+          <p class="bench-note" data-i18n="bench.sub">Apple M6, 12 cores, 32 GiB RAM, macOS. LIN_MAXPROCS=8, -t 4 -c 64. Median of three 2-second runs, with no request errors.</p>
+          <p class="bench-note"><a class="inline-link" href="https://github.com/lin-community/arbor/blob/0.4.0/docs/index.js#L663-L752" target="_blank" rel="noopener noreferrer"><span data-i18n="bench.source">Arbor 0.4.0 benchmark figures</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a></p>
+          <div class="table-wrap" tabindex="0">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th data-i18n="guard.col.rule">Rule</th>
-                  <th data-i18n="guard.col.scope">Scope</th>
-                  <th data-i18n="guard.col.desc">Enforcement</th>
+                  <th scope="col" data-i18n="bench.col.server">Stack / endpoint</th>
+                  <th scope="col" class="num" data-i18n="bench.col.p1">p=1 RPS</th>
+                  <th scope="col" class="num" data-i18n="bench.col.p16">p=16 RPS</th>
+                  <th scope="col" class="num" data-i18n="bench.col.p99">P99 (p=1)</th>
+                  <th scope="col" class="num" data-i18n="bench.col.rss">Peak RSS</th>
+                </tr>
+              </thead>
+              <tbody id="benchRows"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="architecture" class="section alternate">
+      <div class="container arch-layout">
+        <div>
+          <div class="section-title">
+            <span class="eyebrow">06 / ARCHITECTURE</span>
+            <h2 data-i18n="arch.title">Package layers</h2>
+          </div>
+          <p class="section-sub" data-i18n="arch.sub">Import common types from arbor or use the subpackages directly. Each layer can import the layers above it.</p>
+          <a class="inline-link" href="https://github.com/lin-community/arbor/blob/main/src/arbor.lin" target="_blank" rel="noopener noreferrer"><span data-i18n="arch.link">Root exports</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+          <a class="inline-link" href="https://github.com/lin-community/arbor/blob/main/src/web/hot_reload.lin" target="_blank" rel="noopener noreferrer"><span data-i18n="arch.hot">Signed hot updates and rollback</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+        </div>
+        <ol id="archStrip" class="arch-strip"></ol>
+      </div>
+    </section>
+
+    <section id="cli" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="eyebrow">07 / CLI</span>
+            <h2 data-i18n="cli.title">Command reference</h2>
+          </div>
+          <a class="inline-link" href="llms.txt" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="icon"><use href="#i-book"></use></svg>llms.txt <svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+        </div>
+        <div class="cli-install">
+          <h3 data-i18n="cli.install">Install the CLI</h3>
+          <div class="command-block">
+            <pre><code>lin install lin-community/arbor</code></pre>
+            <button type="button" class="copy-btn"><svg aria-hidden="true" class="icon icon-copy"><use href="#i-copy"></use></svg><svg aria-hidden="true" class="icon icon-tick"><use href="#i-tick"></use></svg><span data-i18n="common.copy">Copy</span></button>
+          </div>
+        </div>
+        <div class="cli-grid" id="cliGrid"></div>
+        <details class="table-details guard-details">
+          <summary><span data-i18n="guard.summary">Static checks · ARBOR001–ARBOR010</span><svg aria-hidden="true" class="icon"><use href="#i-caret"></use></svg></summary>
+          <div class="table-wrap" tabindex="0">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="guard.col.rule">Rule</th>
+                  <th scope="col" data-i18n="guard.col.scope">Scope</th>
+                  <th scope="col" data-i18n="guard.col.desc">Check</th>
                 </tr>
               </thead>
               <tbody id="guardRows"></tbody>
@@ -520,24 +470,17 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div class="footer-brand">
-        <img src="assets/arbor.svg" width="24" height="24" alt="">
-        <div>
-          <strong>arbor 0.4.0</strong>
-          <span data-i18n="footer.copy">Apache-2.0 &middot; Built for Lin &ge; 0.22.0</span>
-        </div>
-      </div>
-      <nav class="footer-links" aria-label="Footer">
-        <a href="https://github.com/lin-community/arbor/tree/main/examples" target="_blank" rel="noopener noreferrer" data-i18n="footer.examples">Examples</a>
-        <a href="llms.txt">llms.txt</a>
-        <a href="https://github.com/lin-community/arbor/blob/main/README.md" target="_blank" rel="noopener noreferrer">README.md</a>
-        <a href="https://github.com/lin-community/arbor/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer">README.zh-CN.md</a>
-        <a href="https://linlang-dev.github.io/lin/" target="_blank" rel="noopener noreferrer" data-i18n="footer.lin">Lin Website</a>
-        <a href="https://linlang-dev.github.io/packages/" target="_blank" rel="noopener noreferrer" data-i18n="footer.packages">Lin Packages</a>
+      <a href="#top" class="brand"><img src="assets/arbor.svg" width="28" height="28" alt="">arbor</a>
+      <span class="license">Apache-2.0</span>
+      <nav class="footer-links" aria-label="Footer" data-label="nav.resources">
+        <a href="https://github.com/lin-community/arbor/blob/main/README.md" id="readmeLink" target="_blank" rel="noopener noreferrer" data-i18n="footer.readme">Guide</a>
+        <a href="https://linlang-dev.github.io/lin/" target="_blank" rel="noopener noreferrer" data-i18n="footer.lin">Lin</a>
+        <a href="https://linlang-dev.github.io/packages/" target="_blank" rel="noopener noreferrer" data-i18n="footer.packages">Packages</a>
+        <a href="assets/scene.lin" download data-i18n="footer.art">Artwork source</a>
       </nav>
+      <a class="icon-btn" href="#top" aria-label="Back to top" data-label="footer.top"><svg aria-hidden="true" class="icon"><use href="#i-arrowup"></use></svg></a>
     </div>
   </footer>
-
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="index.js"></script>
 </body>

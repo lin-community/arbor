@@ -1,0 +1,965 @@
+//! Canopy House • the two landscapes on the Arbor homepage.
+//! In a fresh Lin 0.22 project, use `lin add lin-community/png --version 0.1.1`
+//! and `lin run scene.lin`. Both themes share the same 800 × 336 pixel grid.
+//! Convert arbor-day.png and arbor-night.png to lossless WebP for the site.
+import png
+
+const W: I64 = 800
+const H: I64 = 336
+
+fun Min(a: I64, b: I64) -> I64 {
+	if a < b {
+		return a
+	}
+	b
+}
+
+fun Max(a: I64, b: I64) -> I64 {
+	if a > b {
+		return a
+	}
+	b
+}
+
+fun Abs(n: I64) -> I64 {
+	Max(n, -n)
+}
+
+fun Mix(a: I64, b: I64, t: I64) -> I64 {
+	let k = Max(0, Min(256, t))
+	let rb = ((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k) >> 8
+	let g = ((a & 0xff00) * (256 - k) + (b & 0xff00) * k) >> 8
+	(rb & 0xff00ff) | (g & 0xff00)
+}
+
+struct Scene {
+	night: Bool
+	seed: I64
+	image: png.Image
+}
+
+def Scene {
+	fun Tone(self, day: I64, night: I64) -> I64 {
+		if self.night {
+			return night
+		}
+		day
+	}
+
+	fun Rand(var self, n: I64) -> I64 {
+		self.seed = self.seed * 48271 % 2147483647
+		self.seed % n
+	}
+
+	fun At(self, x: I64, y: I64) -> I64 {
+		let p = self.image.pixels
+		let i = (y * W + x) * 3
+		((p[i] as I64) << 16) | ((p[i + 1] as I64) << 8) | (p[i + 2] as I64)
+	}
+
+	fun Dot(self, x: I64, y: I64, c: I64) {
+		if x < 0 || x >= W || y < 0 || y >= H {
+			return
+		}
+		let i = (y * W + x) * 3
+		let p = self.image.pixels
+		p[i] = (c >> 16) as U8
+		p[i + 1] = ((c >> 8) & 255) as U8
+		p[i + 2] = (c & 255) as U8
+	}
+
+	fun Tint(self, x: I64, y: I64, c: I64, amount: I64) {
+		if x >= 0 && x < W && y >= 0 && y < H {
+			self.Dot(x, y, Mix(self.At(x, y), c, amount))
+		}
+	}
+
+	fun Box(self, x: I64, y: I64, w: I64, h: I64, c: I64) {
+		for j in Max(0, y)..Min(y + h, H) {
+			for i in Max(0, x)..Min(x + w, W) {
+				self.Dot(i, j, c)
+			}
+		}
+	}
+
+	fun Line(self, x: I64, y: I64, u: I64, v: I64, c: I64) {
+		let len = Max(1, Max(Abs(x - u), Abs(y - v)))
+		for i in 0..len + 1 {
+			self.Dot((x * (len - i) + u * i + len / 2) / len, (y * (len - i) + v * i + len / 2) / len, c)
+		}
+	}
+
+	fun Ramp(self, top: I64, bottom: I64, a: I64, b: I64) {
+		for y in top..bottom {
+			self.Box(0, y, W, 1, Mix(a, b, (y - top) * 256 / (bottom - top)))
+		}
+	}
+
+	fun Disc(self, x: I64, y: I64, r: I64, c: I64) {
+		for j in -r..r + 1 {
+			var w = r
+			for w * w + j * j > r * r {
+				w -= 1
+			}
+			self.Box(x - w, y + j, 2 * w + 1, 1, c)
+		}
+	}
+
+	fun Glow(self, x: I64, y: I64, w: I64, h: I64, c: I64, power: I64) {
+		for j in -h..h + 1 {
+			for i in -w..w + 1 {
+				let d = i * i * 256 / (w * w) + j * j * 256 / (h * h)
+				if d < 256 {
+					let a = (256 - d) * (256 - d) / 256
+					self.Tint(x + i, y + j, c, power * a * a / 65536)
+				}
+			}
+		}
+	}
+
+	// The sky uses long, flat bands behind the cloud banks.
+	fun Cloud(var self, x: I64, y: I64, w: I64, h: I64) {
+		let high = self.Tone(0xfffdf1, 0x355193)
+		let low = self.Tone(0xa0dcfc, 0x374479)
+		let rim = self.Tone(0xfffffa, 0xf29c9b)
+		let offsets = [0, 4, 3, 7, 9, 6, 12, 15, 16, 8, 6, 6, 2, 1, 0]
+		for i in 0..14 {
+			let u = x + w * i / 14
+			let v = x + w * (i + 1) / 14
+			let height = h * offsets[i] / 16
+			let r = Min(height + 2, w / 14 + self.Rand(6))
+			self.Disc(u, y - height + r, r, high)
+			self.Box(u - r, y - height + r, 2 * r, y - (y - height + r), high)
+			self.Box(u, y - height / 2, v - u, height / 2 + 1, high)
+		}
+		for i in 0..25 {
+			let u = x + w * i / 25
+			let r = Max(2, h * offsets[i * 14 / 25] / 35 + self.Rand(4))
+			self.Disc(u, y, r, low)
+			self.Box(u - r, y + r - 1, r + 2, 1, rim)
+		}
+		self.Box(x - w / 10, y + 1, w * 6 / 5, 1, low)
+		for _ in 0..15 {
+			let u = x - w / 5 + self.Rand(w * 6 / 5)
+			let v = y + self.Rand(h / 2 + 3)
+			self.Box(u, v, 3 + self.Rand(w / 4), 1, self.Tone(0xe2f7ff, 0x5b5986))
+		}
+	}
+
+	fun Sky(var self) {
+		self.Ramp(0, 105, self.Tone(0x45bcec, 0x0a153a), self.Tone(0x9fe9f2, 0x315e9b))
+		self.Ramp(105, 170, self.Tone(0x9fe9f2, 0x315e9b), self.Tone(0xfff4bd, 0xa17eac))
+		self.Ramp(170, 198, self.Tone(0xfff4bd, 0xa17eac), self.Tone(0xfffced, 0xf0b692))
+		self.Glow(396, 134, 200, 103, self.Tone(0xfff9da, 0xffaa7d), 72)
+		if self.night {
+			for _ in 0..585 {
+				let x = self.Rand(W)
+				let y = self.Rand(138)
+				self.Tint(x, y, 0xd3eaff, 42 + self.Rand(191))
+				if self.Rand(41) == 1 {
+					self.Glow(x, y, 9, 9, 0x7aaeff, 82)
+					self.Tint(x - 1, y, 0x9ad9ff, 158)
+					self.Tint(x + 1, y, 0x9ad9ff, 158)
+					self.Tint(x, y - 1, 0xcbf1ff, 160)
+					self.Tint(x, y + 1, 0xb1e7ff, 160)
+					self.Dot(x, y, 0xffffff)
+				}
+			}
+			for i in 0..42 {
+				self.Tint(414 + i, 42 - i * 2 / 5, 0x9dd8ff, 241 - 5 * i)
+			}
+			self.Glow(414, 42, 6, 6, 0x85cfff, 120)
+		}
+		let sun = self.Tone(0xfff9cd, 0xe5faff)
+		self.Glow(400, 69, 75, 75, sun, 50)
+		self.Glow(400, 69, 43, 43, sun, 92)
+		self.Disc(400, 69, 20, 0xffffff)
+		self.Disc(400, 69, 19, sun)
+		self.seed = 22
+		self.Cloud(196, 107, 136, 38)
+		self.Cloud(414, 133, 113, 22)
+		self.Cloud(334, 125, 53, 13)
+		self.Cloud(645, 92, 148, 49)
+		for _ in 0..75 {
+			let x = self.Rand(W)
+			let y = 83 + self.Rand(72)
+			for i in 0..self.Rand(43) {
+				self.Tint(x + i, y, self.Tone(0xffffff, 0xf2afe4), self.Tone(139, 61))
+			}
+		}
+		for i in 0..4 {
+			let x = 408 + i * 6
+			let y = 99 + self.Rand(9)
+			let r = 2 + self.Rand(3)
+			let c = self.Tone(0x315488, 0x202b58)
+			self.Line(x - r, y - 2, x, y, c)
+			self.Line(x, y, x + r, y - 2, c)
+		}
+	}
+
+	fun Ridge(var self, points: List[I64], base: I64, tint: I64, rough: I64) {
+		let n = points.Len() - 1
+		var noise = 0
+		for x in 0..W {
+			let i = x * n / W
+			let t = x * n % W
+			noise = Max(-4, Min(4, noise + self.Rand(3) - 1))
+			let y = (points[i] * (W - t) + points[i + 1] * t) / W + noise - self.Rand(rough)
+			self.Box(x, y, 1, 199 - y, base)
+			if self.Rand(3) > 0 {
+				self.Line(x, y, x - self.Rand(4), y + self.Rand(4), tint)
+			}
+		}
+	}
+
+	// Spruce silhouettes on successive ridges.
+	fun Pine(var self, x: I64, y: I64, h: I64, c: I64, glint: I64) {
+		let tip = y - h
+		self.Box(x, tip, 1 + h / 55, h, c)
+		for i in 1..h - h / 7 {
+			let spread = 1 + i / 5 + i % (2 + h / 9) / 2
+			for a in 0..2 {
+				let d = a * 2 - 1
+				let w = Max(1, spread - self.Rand(1 + spread / 2))
+				if self.Rand(9) == 1 {
+					continue
+				}
+				let hue = if a == 0 && self.Rand(5) == 0 {
+					glint
+				} else {
+					c
+				}
+				self.Line(x, tip + i, x + d * w, tip + i + w / 3, hue)
+				if i > h / 4 {
+					self.Line(x, tip + i, x + d * w * 2 / 3, tip + i + w / 2, c)
+				}
+			}
+		}
+	}
+
+	fun Valley(var self) {
+		self.seed = 896
+		self.Ridge(
+			[
+				83, 100, 118, 128, 150, 110, 146, 100, 113, 141, 119, 94, 125, 137, 109, 89, 147,
+				140, 119, 122, 136,
+			],
+			self.Tone(0x8ec5d4, 0x55598e),
+			self.Tone(0xe4f8fc, 0xa48eb1),
+			3,
+		)
+		self.Ridge(
+			[
+				112, 123, 145, 127, 159, 143, 155, 147, 135, 148, 168, 145, 129, 140, 110, 99, 124,
+				165, 142, 124, 104,
+			],
+			self.Tone(0x549fb3, 0x2f4382),
+			self.Tone(0x88c4cd, 0x615891),
+			3,
+		)
+		self.Glow(391, 161, 137, 48, self.Tone(0xffebc9, 0xff95a5), 98)
+		for layer in 0..2 {
+			let hill = if layer == 0 {
+				self.Tone(0x3b8e9b, 0x1c3667)
+			} else {
+				self.Tone(0x1f6a75, 0x152956)
+			}
+			let leaves = self.Tone(0x79bcb5, 0x425885)
+			for x in 1..799 {
+				let y = 194 + layer * 4 - Min(67, Abs(x - 408 + 3 * layer) / (if x < 410 { 3 } else { 2 }) + Abs(x % 43 - 22) / 4)
+				self.Box(x, y, 1, 201 - y, hill)
+				if self.Rand(3) == 0 {
+					self.Pine(x, y + 2, self.Rand(9 + 7 * layer) + 5, hill, leaves)
+				}
+			}
+		}
+		// Alpine village and its watch tower.
+		for i in 0..14 {
+			let x = 357 + i * 7 + self.Rand(5)
+			let y = 193 + self.Rand(5) - Abs(x - 403) / 9
+			let col = self.Tone(0xf6d396, 0x314461)
+			let roof = self.Tone(0x9e5b47, 0x152850)
+			let h = if i == 11 { 21 } else { 3 + self.Rand(6) }
+			self.Box(x, y - h, 6, h, col)
+			self.Box(x + 4, y - h, 3, h, Mix(col, roof, 108))
+			for j in 0..4 {
+				self.Box(x + j - 1, y - h - j, 9 - j * 2, 1, roof)
+			}
+			if i == 11 {
+				for j in 0..6 {
+					self.Box(x + 1 + j / 3, y - h - 4 - j, 5 - j * 2 / 3, 1, roof)
+				}
+			}
+			self.Box(x + 1, y - h + 2, 2, 2, self.Tone(0x247a89, 0xffec96))
+			if self.night {
+				self.Glow(x + 1, y - h + 3, 6, 5, 0xffbc62, 121)
+			}
+		}
+		self.Ramp(200, 336, self.Tone(0x80d6da, 0x374f88), self.Tone(0x0b7a93, 0x081e46))
+		for y in 200..H {
+			for x in 2..798 {
+				let sx = x + self.Rand(4) - 2
+				self.Tint(x, y, self.At(sx, 397 - y + self.Rand(3)), 127 - (y - 200) / 2)
+			}
+			for _ in 0..58 {
+				let x = 257 + self.Rand(332)
+				let w = 1 + self.Rand(4 + (y - 199) / 7)
+				let c = if self.Rand(5) < 3 {
+					self.Tone(0xe7ffff, 0x74b2d3)
+				} else {
+					self.Tone(0x00669f, 0x142345)
+				}
+				for i in 0..w {
+					self.Tint(x + i, y, c, 31 + self.Rand(64))
+				}
+			}
+			for _ in 0..3 {
+				let x = 400 + self.Rand(17 + (y - 200) / 4) - 8 - (y - 200) / 8
+				self.Box(x, y, self.Rand(7), 1, self.Tone(0xfffbd0, 0x9ae6fa))
+			}
+		}
+		for i in 0..60 {
+			let x = 472 + self.Rand(348)
+			let y = 238 - (x - 472) / 5 + self.Rand(27)
+			self.Pine(x, y, 34 + self.Rand(75), self.Tone(0x205d66, 0x0c203c), self.Tone(0x679675, 0x27496b))
+		}
+	}
+
+	fun Shrub(var self, x: I64, y: I64, w: I64, h: I64) {
+		let shadow = self.Tone(0x073f4a, 0x060e24)
+		let mid = self.Tone(0x0b7660, 0x103240)
+		let lit = self.Tone(0x77b743, 0x1c5863)
+		let leaf = self.Tone(0xe4f587, 0x568e98)
+		for layer in 0..3 {
+			for _ in 0..w * h / 15 {
+				let u = x + self.Rand(w * 2) - w
+				let v = y - self.Rand(h) + Abs(u - x) * h / (2 * w)
+				let r = self.Rand(w / 8 + 2) + 3
+				let base = if layer == 0 {
+					shadow
+				} else {
+					Mix(shadow, mid, self.Rand(225) + 25)
+				}
+				self.Disc(u, v, r, base)
+				for i in 0..2 * r {
+					let fx = u + self.Rand(2 * r + 2) - r
+					let fy = v - r + self.Rand(r + 2)
+					let c = Mix(base, lit, self.Rand(243))
+					self.Box(fx, fy, self.Rand(4) + 1, 1 + self.Rand(2), c)
+					if i % 4 == 0 {
+						self.Dot(fx + 1, fy - 1, leaf)
+					}
+				}
+			}
+		}
+	}
+
+	// Light falls from the top left. Clumps share a stepped, five-tone palette.
+	fun Tuft(var self, x: I64, y: I64, r: I64, light: I64) {
+		let shadow = self.Tone(0x06354a, 0x070e23)
+		let shade = self.Tone(0x05604f, 0x0b273e)
+		let mid = self.Tone(0x099266, 0x0f4560)
+		let leaf = self.Tone(0x78c944, 0x167078)
+		let sun = self.Tone(0xeaff83, 0x62c9bf)
+		let colors = [shadow, shade, mid, leaf, sun]
+		let pen = colors[Max(0, light - 2)]
+		self.Disc(x, y, r, pen)
+		for layer in 0..3 {
+			let v = y - layer * r / 3
+			let tone = Max(0, Min(3, light + layer - 2))
+			for _ in 0..(r + 1) * 2 {
+				let a = self.Rand(r * 2) - r
+				let b = self.Rand(r) - r / 2 + a * a / (r * 2)
+				let radius = 2 + self.Rand(3 + r / 4)
+				let u = x + a - layer * 2
+				let c = Mix(colors[tone], colors[tone + 1], self.Rand(67))
+				self.Disc(u, v + b, radius, c)
+				for _ in 0..radius + 3 {
+					let lx = u + self.Rand(2 * radius + 3) - radius
+					let ly = v + b - radius - 2 + self.Rand(radius + 4)
+					let d = Mix(c, colors[tone + 1], self.Rand(185))
+					self.Box(lx, ly, self.Rand(4) + 1, 1 + self.Rand(2), d)
+					if self.Rand(10) == 2 {
+						self.Box(lx - 1, ly - 1, 2, 1, colors[tone + 1])
+					}
+				}
+			}
+		}
+	}
+
+	fun Limb(var self, x: I64, y: I64, u: I64, v: I64, r: I64, end: I64) {
+		let bark = self.Tone(0x392d35, 0x14162c)
+		let light = self.Tone(0x9e6036, 0x524055)
+		let len = Max(Abs(y - v), Abs(x - u))
+		for i in 0..len + 1 {
+			let w = r + (end - r) * i / len
+			let tx = x + (u - x) * i / len
+			let ty = y + (v - y) * i / len
+			for j in -w..w + 1 {
+				let t = (w - j) * 95 / w
+				let power = t / 36 * 32 + j % 6 * 6
+				self.Box(tx + j, ty, 1, w / 4 + 1, Mix(bark, light, power))
+			}
+		}
+	}
+
+	fun Oak(var self) {
+		self.seed = 931
+		// Boughs support the roof and the wrap-around terrace.
+		let edge = self.Tone(0x17343d, 0x060e20)
+		self.Limb(676, 282, 651, 169, 61, 39)
+		self.Limb(650, 176, 654, 68, 39, 33)
+		self.Limb(654, 72, 632, -10, 32, 27)
+		self.Limb(643, 128, 571, 61, 25, 17)
+		self.Limb(573, 63, 532, 35, 17, 14)
+		self.Limb(531, 35, 461, 28, 13, 4)
+		self.Limb(651, 110, 733, 64, 24, 17)
+		self.Limb(724, 69, 786, 17, 18, 9)
+		self.Limb(698, 83, 725, 18, 10, 5)
+		self.Limb(675, 231, 733, 190, 27, 15)
+		self.Limb(734, 194, 779, 126, 17, 8)
+		self.Limb(779, 127, 772, 58, 9, 5)
+		self.Limb(754, 162, 803, 143, 9, 3)
+		for _ in 0..88 {
+			let x = 635 + self.Rand(59)
+			let y = 55 + self.Rand(162)
+			let size = self.Rand(16)
+			self.Line(x, y, x + size / 4, y + size, edge)
+		}
+		for _ in 0..26 {
+			let x = 451 + self.Rand(345)
+			let y = self.Rand(43) + self.Rand(18)
+			let len = 21 + self.Rand(55)
+			let moss = self.Tone(0x116452, 0x0a263c)
+			self.Line(x, y, x - 1, y + len, moss)
+			for j in 0..len / 3 {
+				self.Box(x - 2 + self.Rand(3), y + 3 * j, 1 + self.Rand(3), 2, moss)
+			}
+		}
+		// Arch of the canopy, with one open window onto the mountains.
+		for i in 0..17 {
+			let x = 450 + i * 23
+			let y = 51 + self.Rand(22) - (if x < 520 { 20 } else { 0 })
+			self.Tuft(x, y, 18 + self.Rand(10), 1 + self.Rand(2))
+		}
+		for i in 0..19 {
+			let x = 414 + i * 23
+			let y = 23 + self.Rand(20) - Abs(605 - x) / 10
+			self.Tuft(x, y, 20 + self.Rand(9), if i < 6 { 3 } else { 1 + self.Rand(3) })
+		}
+		for i in 0..15 {
+			self.Tuft(463 + i * 26, self.Rand(17) - 9, 16 + self.Rand(23), 2 + self.Rand(2))
+		}
+		self.Tuft(777, 76, 32, 2)
+		self.Tuft(749, 86, 18, 2)
+		self.Tuft(794, 127, 21, 1)
+		for _ in 0..97 {
+			let x = 421 + self.Rand(372)
+			let y = 24 + self.Rand(111)
+			if x > 486 && x < 711 && y > 67 {
+				continue
+			}
+			let c = self.Tone(0xf5f492, 0x81ebd7)
+			self.Box(x, y, 2, 1, c)
+			if self.Rand(8) == 0 {
+				self.Glow(x, y, 11, 11, c, self.Tone(40, 152))
+			}
+		}
+	}
+
+	fun Timber(var self, x: I64, y: I64, w: I64, h: I64, lit: Bool) {
+		let low = self.Tone(0x49293a, 0x161228)
+		let high = if lit {
+			self.Tone(0xffb753, 0xec8545)
+		} else {
+			self.Tone(0xbf6336, 0x733443)
+		}
+		self.Box(x, y, w, h, low)
+		self.Box(x + 1, y + 1, w - 2, h - 2, Mix(low, high, 143))
+		self.Box(x + 1, y, w - 2, 1, high)
+		self.Box(x + 1, y + 1, 1, h - 2, Mix(low, high, 210))
+		for _ in 0..w * h / 23 {
+			let u = x + 1 + self.Rand(w - 2)
+			let v = y + 1 + self.Rand(h - 2)
+			if w > h {
+				self.Box(u, v, Min(x + w - 1 - u, 2 + self.Rand(13)), 1, Mix(low, high, 52 + self.Rand(126)))
+			} else {
+				self.Box(u, v, 1, Min(y + h - 1 - v, 1 + self.Rand(15)), Mix(low, high, 51 + self.Rand(151)))
+			}
+		}
+	}
+
+	fun Window(self, x: I64, y: I64, w: I64, h: I64, panes: I64) {
+		let dark = self.Tone(0x352333, 0x130e23)
+		let bright = self.Tone(0xffeeab, 0xffe075)
+		let copper = self.Tone(0xb86132, 0x973e25)
+		self.Box(x - 3, y - 3, w + 6, h + 7, dark)
+		self.Box(x - 2, y - 2, w + 4, h + 4, copper)
+		self.Box(x - 1, y - 1, w + 2, h + 2, dark)
+		for i in 0..h {
+			let t = Min(256, 32 + 2 * Abs(h / 3 - i) * 175 / h)
+			self.Box(x, y + i, w, 1, Mix(bright, self.Tone(0xe28c40, 0xf95c11), t))
+		}
+		self.Box(x, y, w, 2, 0xd25521)
+		self.Box(x, y + 2, w, 1, 0xffb33c)
+		self.Box(x + 2, y + 3, 2, h - 4, 0xfff6ba)
+		for i in 1..panes {
+			self.Box(x + i * w / panes - 1, y, 3, h, dark)
+			self.Box(x + i * w / panes + 1, y, 1, h, copper)
+		}
+		if panes > 1 {
+			self.Box(x, y + h / 3, w, 2, dark)
+			self.Box(x, y + h / 3 + 2, w, 1, copper)
+		}
+		self.Box(x - 5, y + h + 1, w + 10, 3, dark)
+		self.Box(x - 4, y + h + 1, w + 8, 1, bright)
+		self.Glow(x + w / 2, y + h / 2, w + 14, h + 9, 0xffae3a, self.Tone(21, 133))
+	}
+
+	fun Cottage(var self) {
+		self.seed = 875
+		let ink = self.Tone(0x202039, 0x080c21)
+		let dark = self.Tone(0x56303a, 0x301830)
+		let wall = self.Tone(0xffda91, 0xf68a41)
+		let amber = self.Tone(0xffac53, 0xff9c33)
+		let sun = self.Tone(0xfff9ce, 0xffe383)
+		// The long side is shaded by a copper and spruce roof.
+		self.Box(506, 130, 167, 86, ink)
+		for i in 0..11 {
+			self.Timber(610, 141 + i * 7, 60, 7, false)
+			self.Timber(506, 136 + i * 7, 106, 7, true)
+		}
+		self.Box(607, 141, 6, 76, ink)
+		self.Timber(610, 139, 5, 76, false)
+		self.Timber(665, 141, 6, 78, false)
+		self.Window(623, 157, 32, 32, 3)
+		// Front gable.
+		for j in 0..68 {
+			let w = j * 4 / 5
+			self.Box(558 - w, 70 + j, 2 * w + 1, 1, if j % 7 == 0 {
+				Mix(dark, wall, 167)
+			} else {
+				wall
+			})
+		}
+		self.Box(507, 134, 101, 9, ink)
+		self.Timber(505, 133, 106, 7, false)
+		self.Timber(506, 139, 7, 77, false)
+		self.Timber(565, 139, 6, 78, false)
+		self.Timber(604, 137, 7, 78, false)
+		self.Timber(554, 79, 9, 57, false)
+		self.Box(543, 112, 31, 18, dark)
+		for i in 0..3 {
+			let y = 127 + i
+			self.Line(524, y, 553, y - 30, dark)
+			self.Line(590, y, 561, y - 30, dark)
+		}
+		// Chimney.
+		self.Box(615, 55, 17, 46, ink)
+		for i in 0..8 {
+			self.Box(617, 56 + i * 5, 13, 4, Mix(0x75464b, 0x2b2743, self.Rand(176)))
+			self.Box(617, 56 + i * 5, 4, 4, self.Tone(0xd98953, 0x8f4e45))
+		}
+		self.Box(612, 52, 23, 7, ink)
+		self.Box(613, 52, 21, 3, self.Tone(0x8fa496, 0x4d6073))
+		// Hand-laid shingle rows with alternating seams.
+		let cold = self.Tone(0x12365b, 0x0e1839)
+		let teal = self.Tone(0x2aa3a9, 0x177595)
+		let edge = self.Tone(0x8af3c3, 0x5eb7c4)
+		for y in 0..79 {
+			let left = 556 + y * 65 / 79
+			let w = 65 + y / 12
+			let v = 66 + y
+			let row = y / 8
+			let lum = y % 8 * 17 + (9 - row) * 11
+			self.Box(left, v, w, 1, Mix(cold, teal, lum))
+			if y % 8 == 7 {
+				self.Box(left, v, w, 1, ink)
+			}
+			if y % 8 == 6 {
+				self.Box(left, v, w, 1, Mix(teal, edge, 93))
+			}
+			for k in 0..6 {
+				let x = left + k * 12 + row % 2 * 5
+				if x < left + w - 1 {
+					self.Dot(x, v, ink)
+					self.Dot(x + 1, v, Mix(teal, edge, 54))
+				}
+			}
+			self.Dot(left + w - 1, v, edge)
+			self.Dot(left + w, v, ink)
+		}
+		self.Box(620, 144, 74, 7, ink)
+		self.Line(619, 144, 692, 144, teal)
+		self.Line(621, 146, 692, 146, 0x935334)
+		self.Box(550, 64, 78, 5, ink)
+		self.Box(551, 65, 77, 2, edge)
+		self.Box(559, 67, 65, 2, teal)
+		for side in 0..2 {
+			let d = side * 2 - 1
+			for i in 0..83 {
+				let x = 558 + d * (i * 4 / 5 + Max(0, i - 66) / 3)
+				let v = i + 63
+				self.Box(x - 8, v, 17, 1, ink)
+				self.Box(x - 5, v, 10, 1, dark)
+				self.Box(x - 4 * d - 1, v, 3, 1, amber)
+				self.Box(x + 5 * d - 2, v, 5, 1, teal)
+				self.Box(x + 7 * d, v, 2, 1, edge)
+			}
+		}
+		self.Disc(558, 67, 8, ink)
+		self.Disc(558, 67, 5, amber)
+		self.Disc(558, 67, 3, teal)
+		// Round attic window with the Arbor pine in silhouette.
+		self.Disc(558, 112, 20, ink)
+		self.Disc(558, 112, 18, amber)
+		self.Disc(558, 112, 16, dark)
+		self.Disc(558, 112, 14, sun)
+		self.Glow(558, 112, 42, 42, 0xff9b23, self.Tone(30, 155))
+		self.Box(557, 108, 3, 15, dark)
+		for row in 0..2 {
+			for j in 0..10 {
+				let w = j * 3 / 4 + row
+				self.Box(558 - w, 101 + row * 7 + j, 1 + 2 * w, 1, dark)
+			}
+		}
+		// Door, latch, braces and front window.
+		self.Box(573, 158, 29, 55, ink)
+		self.Disc(587, 158, 14, ink)
+		self.Disc(587, 158, 11, amber)
+		self.Box(576, 157, 23, 54, dark)
+		for i in 0..4 {
+			self.Timber(576 + i * 6, 166, 6, 45, false)
+		}
+		self.Window(579, 156, 16, 16, 2)
+		self.Box(575, 181, 25, 2, dark)
+		self.Box(575, 203, 25, 2, dark)
+		self.Disc(581, 190, 2, ink)
+		self.Disc(581, 189, 1, sun)
+		self.Window(517, 149, 43, 46, 1)
+		self.Box(516, 153, 45, 42, self.Tone(0x533242, 0x612c2a))
+		self.Glow(539, 171, 26, 26, 0xffb62e, 194)
+	}
+
+	fun Keeper(self) {
+		// Lin's mushroom mascot looks out from the treehouse window.
+		let dark = 0x121e3c
+		self.Disc(538, 180, 16, dark)
+		self.Disc(538, 180, 14, 0xf3b872)
+		self.Disc(537, 179, 13, 0xfff5d2)
+		self.Box(526, 176, 23, 6, 0xfff9df)
+		self.Box(529, 178, 3, 6, dark)
+		self.Box(543, 178, 3, 6, dark)
+		self.Dot(530, 178, 0xffffff)
+		self.Dot(544, 178, 0xffffff)
+		self.Box(526, 184, 5, 2, 0xff8b76)
+		self.Box(544, 184, 5, 2, 0xff8b76)
+		self.Box(536, 186, 4, 1, dark)
+		self.Box(535, 184, 1, 2, dark)
+		self.Box(540, 184, 1, 2, dark)
+		for i in 0..22 {
+			let width = Min(21, 5 + i * 2 - i * i / 18)
+			let c = if i < 16 { 0x088aff } else { 0x1559be }
+			self.Box(538 - width, 152 + i, 2 * width, 1, dark)
+			if i >= 2 && i < 20 {
+				self.Box(540 - width, 152 + i, 2 * width - 4, 1, c)
+			}
+		}
+		self.Box(519, 170, 37, 5, dark)
+		self.Box(520, 169, 35, 4, 0x084daf)
+		self.Box(523, 166, 29, 5, 0x1482f5)
+		self.Box(531, 155, 12, 3, 0x55d6ff)
+		self.Disc(539, 161, 6, 0x55d6ff)
+		self.Disc(538, 160, 5, 0xf8fbff)
+		self.Box(534, 158, 10, 5, 0xf9fbff)
+		self.Disc(524, 165, 4, 0x67deff)
+		self.Disc(524, 164, 3, 0xedffff)
+		self.Disc(551, 165, 3, 0xb9e9ff)
+		self.Disc(526, 192, 5, dark)
+		self.Disc(548, 192, 5, dark)
+		self.Disc(526, 192, 3, 0xffedc0)
+		self.Disc(548, 192, 3, 0xffedc0)
+		self.Box(511, 196, 55, 4, 0x23162b)
+		self.Box(512, 196, 53, 1, 0xffbb54)
+	}
+
+	fun Bank(var self) {
+		self.seed = 613
+		let dark = self.Tone(0x153447, 0x090f26)
+		let grey = self.Tone(0x5f7484, 0x243958)
+		let lit = self.Tone(0x839d9c, 0x33547b)
+		for x in 459..W {
+			let y = 276 - Min(34, (x - 459) / 5) + self.Rand(5)
+			self.Box(x, y, 1, H - y, dark)
+		}
+		for i in 0..7 {
+			var x = 445 + self.Rand(19)
+			for x < W {
+				let w = 18 + self.Rand(26)
+				let y = 354 - i * 13 - Min(35, (x - 442) / 5) + self.Rand(8)
+				let c = Mix(dark, grey, 65 + self.Rand(141))
+				let h = 10 + self.Rand(20)
+				for j in 0..h {
+					let k = Max(0, 6 - j)
+					self.Box(x + k, y + j, w - k * 2, 1, c)
+					self.Box(x + w * 2 / 3, y + j, w / 3 - k, 1, Mix(c, dark, 126))
+					self.Box(x + k, y + j, 2, 1, grey)
+				}
+				self.Box(x + 6, y, w - 12, 2, lit)
+				self.Line(x + 1, y + 5, x + 5, y + 1, lit)
+				x += w - 1
+			}
+		}
+		for i in 0..14 {
+			let x = 454 + i * 28
+			let y = 279 - Min(41, (x - 453) / 4)
+			self.Shrub(x, y + self.Rand(10), 24, 16 + self.Rand(16))
+		}
+		for i in 0..6 {
+			let x = 785 - i * 19
+			self.Tuft(x, 213 + self.Rand(23), 18 + self.Rand(11), 1 + self.Rand(3))
+		}
+		for j in 0..10 {
+			let x = 733 + self.Rand(70)
+			self.Shrub(x, 256 + self.Rand(24), 22, 31)
+		}
+	}
+
+	fun Lantern(self, x: I64, y: I64, len: I64) {
+		let iron = self.Tone(0x333348, 0x151329)
+		let gold = self.Tone(0xf78a30, 0xff8a18)
+		self.Line(x, y, x, y + len, iron)
+		let v = y + len
+		self.Box(x - 4, v, 9, 13, iron)
+		self.Box(x - 5, v + 1, 11, 2, iron)
+		self.Box(x - 5, v + 11, 11, 2, iron)
+		self.Box(x - 3, v + 3, 7, 8, gold)
+		self.Box(x - 2, v + 4, 5, 6, 0xffe165)
+		self.Box(x - 1, v + 4, 3, 5, 0xfffee1)
+		self.Box(x - 1, v - 2, 3, 2, iron)
+		self.Box(x - 1, v + 13, 3, 2, iron)
+		self.Glow(x, v + 6, 34, 39, gold, self.Tone(43, 181))
+		self.Glow(x, v + 6, 11, 14, 0xffe582, self.Tone(48, 182))
+	}
+
+	fun Bridge(var self) {
+		let shade = self.Tone(0x4c3241, 0x171326)
+		let wood = self.Tone(0xa05236, 0x522e38)
+		let line = self.Tone(0xebac5e, 0xbd7445)
+		for x in 248..480 {
+			let y = 243 - (x - 354) * (x - 354) / 538
+			self.Box(x, y, 1, 10, shade)
+			self.Box(x, y, 1, 6, wood)
+			self.Box(x, y, 1, 1, line)
+			if (480 - x) % 7 == 2 {
+				self.Box(x, y, 1, 7, shade)
+			}
+			let drop = 4 - (x % 22 - 11) * (x % 22 - 11) / 24
+			self.Box(x, y - 17 + drop, 1, 2, shade)
+			self.Dot(x, y - 18 + drop, line)
+			if x % 22 == 0 {
+				self.Timber(x - 2, y - 21, 4, 26, false)
+				self.Box(x - 2, y - 21, 4, 1, line)
+			}
+		}
+		// A strand of lamps running between the trees and porch.
+		for i in 0..179 {
+			let x = 315 + i
+			let y = 153 + i * (179 - i) / 196
+			self.Dot(x, y, shade)
+			if i % 15 == 0 {
+				self.Box(x - 1, y + 1, 3, 2, shade)
+				self.Box(x - 1, y + 3, 3, 3, 0xffb542)
+				self.Box(x, y + 3, 1, 3, 0xfff3a9)
+				self.Glow(x, y + 4, 11, 12, 0xffb635, self.Tone(30, 171))
+			}
+		}
+	}
+
+	fun Terrace(var self) {
+		let ink = self.Tone(0x372034, 0x0d0d21)
+		for j in 0..4 {
+			let x = 486 + j * 51
+			self.Timber(x, 210, 10, 46, false)
+			for k in 0..7 {
+				self.Line(x + 5 + k, 250, x - 21 + k, 220, ink)
+				self.Line(x + k, 250, x + 24 + k, 220, ink)
+			}
+			self.Line(x + 4, 250, x + 28, 220, self.Tone(0xba7155, 0x623044))
+		}
+		self.Timber(470, 212, 227, 13, false)
+		self.Timber(468, 209, 231, 6, true)
+		for i in 0..2 {
+			let x = if i == 0 { 471 } else { 610 }
+			let w = if i == 0 { 95 } else { 86 }
+			for j in 0..w / 9 + 1 {
+				self.Timber(x + j * 9, 195, 4, 15, false)
+			}
+			self.Timber(x - 2, 193, w + 4, 4, true)
+			self.Timber(x, 190, 6, 22, false)
+			self.Timber(x + w - 6, 190, 6, 22, false)
+		}
+		// Boardwalk bending around the roots towards the viewer.
+		for i in 0..19 {
+			let y = 213 + i * 7
+			let x = 588 + i * 7 - Max(0, i - 9) * 16
+			let w = 19 + i * 2
+			self.Box(x - w - 3, y, w * 2 + 6, 11, ink)
+			self.Timber(x - w, y, w * 2, 10, false)
+			self.Box(x - w - 2, y, w * 2 + 4, 3, self.Tone(0xecab65, 0xc16f3f))
+			self.Box(x - w - 2, y, w * 2 + 4, 1, self.Tone(0xffe7a7, 0xffb259))
+			for j in 0..9 {
+				self.Box(x - w + self.Rand(w * 2 - 3), y + 1, 2 + self.Rand(4), 1, self.Tone(0xb77848, 0x94543c))
+			}
+		}
+		for side in 0..2 {
+			let dir = side * 2 - 1
+			for seg in 0..6 {
+				let i = seg * 3
+				let x = 588 + i * 7 - Max(0, i - 9) * 16 + dir * (22 + i * 2)
+				let y = 213 + i * 7
+				let h = 18 + i / 2
+				if seg < 5 {
+					let k = i + 3
+					let u = 588 + k * 7 - Max(0, k - 9) * 16 + dir * (22 + k * 2)
+					for j in 0..5 {
+						self.Line(x, y - h + j, u, y - h + 20 + j, if j == 0 {
+							self.Tone(0xffc663, 0xdf8e4b)
+						} else {
+							ink
+						})
+					}
+				}
+				self.Timber(x - 3, y - h - 3, 7, h + 12, false)
+				self.Box(x - 4, y - h - 3, 9, 3, ink)
+				self.Box(x - 3, y - h - 3, 7, 1, self.Tone(0xf4c691, 0xeca558))
+			}
+		}
+		for i in 0..5 {
+			self.Shrub(484 + i * 16, 211, 11, 5 + self.Rand(7))
+			self.Shrub(620 + i * 17, 211, 11, 5 + self.Rand(7))
+		}
+		for _ in 0..57 {
+			let x = 480 + self.Rand(213)
+			if x > 555 && x < 617 {
+				continue
+			}
+			let y = 199 + self.Rand(9)
+			let color = if self.Rand(2) == 0 {
+				0xf88654
+			} else {
+				0xffd855
+			}
+			self.Box(x, y, 3, 2, color)
+			self.Dot(x + 1, y - 1, 0xffffcd)
+		}
+		self.Line(493, 145, 493, 215, ink)
+		self.Lantern(492, 145, 17)
+		self.Lantern(667, 149, 14)
+		self.Lantern(734, 83, 40)
+		self.Lantern(456, 48, 48)
+	}
+
+	fun Toadstool(self, x: I64, y: I64, scale: I64) {
+		let rim = self.Tone(0x3b2130, 0x060c1b)
+		let cap = self.Tone(0xdc4e2d, 0xb73529)
+		let cream = self.Tone(0xffedb8, 0xffb552)
+		self.Box(x - 2 * scale, y - 5 * scale, 5 * scale, 6 * scale, rim)
+		self.Box(x - scale, y - 6 * scale, 3 * scale, 6 * scale, cream)
+		self.Box(x + scale, y - 6 * scale, scale, 6 * scale, 0xad5941)
+		for j in 0..7 {
+			let w = Min(6, 2 + j)
+			self.Box(x - w * scale, y + (j - 11) * scale, (w * 2 + 1) * scale, scale, rim)
+			if j > 0 && j < 6 {
+				self.Box(x - (w - 1) * scale, y + (j - 11) * scale, (w * 2 - 1) * scale, scale, cap)
+			}
+		}
+		self.Box(x - 2 * scale, y - 10 * scale, 4 * scale, scale, 0xff9670)
+		self.Box(x - scale, y - 9 * scale, 2 * scale, 2 * scale, cream)
+		self.Box(x - 4 * scale, y - 7 * scale, 2 * scale, scale, cream)
+		self.Box(x + 3 * scale, y - 8 * scale, scale, 2 * scale, cream)
+	}
+
+	fun Understory(var self) {
+		self.seed = 224
+		for j in 0..18 {
+			self.Shrub(459 + self.Rand(95), 287 + self.Rand(74), 25, 14 + self.Rand(11))
+			self.Shrub(719 + self.Rand(105), 286 + self.Rand(67), 23, 16 + self.Rand(20))
+		}
+		self.Shrub(406, 342, 47, 31)
+		self.Shrub(617, 355, 55, 29)
+		for j in 0..7 {
+			self.Tuft(650 + 26 * j, 338 - j * 8 + self.Rand(11), 18 + self.Rand(12), 1 + self.Rand(2))
+		}
+		for i in 0..12 {
+			let x = 425 + i * 11 + self.Rand(7)
+			let y = 310 + self.Rand(26) - (x - 425) / 2
+			self.Shrub(x, y, 15, 11)
+		}
+		for i in 0..50 {
+			let x = 337 + self.Rand(53)
+			let y = 314 + self.Rand(65)
+			self.Pine(x, y, 26 + self.Rand(68), self.Tone(0x124553, 0x0b172e), self.Tone(0x569d7c, 0x1b3c50))
+		}
+		// Glowing spores and tiny wildflowers.
+		for _ in 0..311 {
+			let x = 376 + self.Rand(424)
+			let y = 235 + self.Rand(104)
+			if x > 540 && x < 690 {
+				continue
+			}
+			if x < 472 && y < 305 && self.Rand(12) > 0 {
+				continue
+			}
+			let c = if self.Rand(4) == 0 {
+				self.Tone(0xff8c62, 0x4ae8c7)
+			} else {
+				self.Tone(0xffee72, 0xffb13c)
+			}
+			self.Box(x, y, 1 + self.Rand(3), 2, c)
+			self.Dot(x + 1, y - 1, 0xfffdd2)
+			if self.Rand(5) == 0 {
+				self.Glow(x, y, 10, 10, c, self.Tone(54, 152))
+			}
+		}
+		self.Toadstool(509, 312, 2)
+		self.Toadstool(493, 315, 1)
+		self.Toadstool(688, 294, 1)
+		for j in 0..5 {
+			self.Line(502 + j * 3, 314, 497 + j * 6, 313 - self.Rand(7), self.Tone(0x629530, 0x095246))
+		}
+		self.Glow(552, 183, 98, 79, 0xff9633, self.Tone(6, 23))
+		self.Glow(587, 236, 116, 84, 0xff8e28, self.Tone(9, 28))
+		for i in 0..58 {
+			let x = 240 + self.Rand(94)
+			let y = 249 + self.Rand(17)
+			let c = Mix(self.Tone(0x143854, 0x091534), self.Tone(0x336e68, 0x152c4a), self.Rand(222))
+			self.Pine(x, y, 53 + self.Rand(83), c, self.Tone(0x4a8d78, 0x173c4b))
+			self.Box(x - 3, y - 12, 8, H - y + 12, self.Tone(0x235064, 0x0c1c37))
+		}
+		for j in 0..10 {
+			self.Tuft(276 + j * 8, 236 + j * 11, 19, 1 + self.Rand(2))
+		}
+	}
+}
+
+fun Draw(night: Bool, file: String) {
+	var scene = Scene{ night: night; seed: 27; image: png.NewRGB(W, H) }
+	scene.Sky()
+	scene.Valley()
+	scene.Oak()
+	scene.Bank()
+	scene.Bridge()
+	scene.Cottage()
+	scene.Terrace()
+	scene.Keeper()
+	scene.Understory()
+	if let .Err(e) = png.EncodeFile(scene.image, file) {
+		Println(e.ToString())
+	}
+}
+
+fun Main() {
+	Draw(false, "arbor-day.png")
+	Draw(true, "arbor-night.png")
+}
