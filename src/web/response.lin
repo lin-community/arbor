@@ -171,6 +171,21 @@ def ArborResponse {
 	}
 }
 
+/// Concise `200 OK` UTF-8 plain-text response shorthand (`arbor.Text("Hello!")`).
+pub fun Text(body: String) -> ArborResponse {
+	ArborResponse.Text(200, body)
+}
+
+/// Concise `200 OK` JSON response shorthand (`arbor.Json(#"{"ok":true}"#)`).
+pub fun Json(body: String) -> ArborResponse {
+	ArborResponse.Json(200, body)
+}
+
+/// Concise `200 OK` HTML response shorthand with `DefaultSecurityHeaders` (`arbor.Html("<h1>Hi</h1>")`).
+pub fun Html(body: String) -> ArborResponse {
+	ArborResponse.Html(200, body, "", false)
+}
+
 /// Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`
 /// (rejects empty paths, NUL/CR/LF/control bytes, and `..` traversal segments).
 pub fun ValidateSendFilePath(rawPath: String) -> String ! tcore.ArborError {

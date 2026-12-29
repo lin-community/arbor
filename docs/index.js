@@ -19,7 +19,7 @@
       "hero.lead": "Lin-native full-stack framework uniting Single-Port 4-in-1 (HTTP + WebSocket + SSE + MCP), compile-time zero-reflection @Controller/@McpTool codegen, std.hot Ed25519 signed live-reload, @Embed single-binary SPAs, and ARBOR001–ARBOR010 guardrails.",
       "hero.ctaPrimary": "Build Your Stack",
       "hero.tabCli": "Terminal",
-      "hero.foot.app.tag": "7-line Hello World",
+      "hero.foot.app.tag": "6-line Hello World",
       "hero.foot.app.hint": "smart-http ka=0 · graceful drain · ARBOR001",
       "hero.foot.controller.tag": "@Attribute + std.gen",
       "hero.foot.controller.hint": "4-in-1 (:8080 HTTP+WS+SSE+MCP) · ARBOR001",
@@ -33,7 +33,7 @@
       "kpi.deps": "External Runtime Deps",
       "features.eyebrow": "Why Arbor",
       "features.title": "Precision defaults. Zero bloat in core.",
-      "features.sub": "Write a 7-line Hello World or scale to enterprise compliance—every capability stays isolated behind feature gates and Dependency Inversion traits.",
+      "features.sub": "Write a 6-line Hello World or scale to enterprise compliance—every capability stays isolated behind feature gates and Dependency Inversion traits.",
       "hl.1.title": "Single-Port 4-in-1 & SendFile",
       "hl.1.desc": "One smart-http port serves REST, RFC 6455 WebSocket (SwitchableProtocol), SSE, and MCP JSON-RPC + kernel SendFile, @Embed SPA bundles, ka=0 keep-alive, and LIN_MEMLIMIT.",
       "hl.2.title": "Zero-Reflection @Attribute + std.hot",
@@ -144,7 +144,7 @@
       "hero.lead": "面向 Lin 的原生全栈框架：单端口 4 合 1（HTTP + WebSocket + SSE + MCP）、编译期零反射 @Controller/@McpTool 代码生成、std.hot Ed25519 签名热更新、@Embed 单二进制 SPA 与 ARBOR001–ARBOR010 静态护栏。",
       "hero.ctaPrimary": "定制你的技术栈",
       "hero.tabCli": "终端命令",
-      "hero.foot.app.tag": "7 行 Hello World",
+      "hero.foot.app.tag": "6 行极简启动",
       "hero.foot.app.hint": "smart-http ka=0 · 优雅停机 · ARBOR001",
       "hero.foot.controller.tag": "零反射 @Attribute + std.gen",
       "hero.foot.controller.hint": "单端口 4 合 1（HTTP+WS+SSE+MCP）· 编译期 ARBOR001",
@@ -158,7 +158,7 @@
       "kpi.deps": "外部运行时依赖",
       "features.eyebrow": "为什么选择 Arbor",
       "features.title": "精密默认配置，核心零膨胀。",
-      "features.sub": "7 行写出第一个接口，也可平滑演进至企业级合规栈——全部扩展能力均由特性门控与依赖倒置 Trait 清晰隔离。",
+      "features.sub": "6 行写出第一个接口，也可平滑演进至企业级合规栈——全部扩展能力均由特性门控与依赖倒置 Trait 清晰隔离。",
       "hl.1.title": "单端口 4 合 1 与零拷贝 SendFile",
       "hl.1.desc": "单个 smart-http 端口同时承载 REST、RFC 6455 WebSocket（SwitchableProtocol）、SSE 与 MCP JSON-RPC，集成内核 SendFile、@Embed 单二进制 SPA 与 LIN_MEMLIMIT。",
       "hl.2.title": "零反射 @Attribute + std.hot 热更新",
@@ -259,13 +259,12 @@
       lang: "lin",
       code: `import arbor
 
-fun Run() -> Unit ! arbor.ArborError {
-  let app = try arbor.ArborApp.Default()
-  try app.GetPublic("/hello/:name", "public greeting") { ctx, _ =>
-    let name = ctx.Param("name") ?? "world"
-    .Ok(arbor.ArborResponse.Json(200, #"{"hello":""# + name + "\\"}"))
+fun Main() {
+  let app = arbor.New()
+  app.Public("/hello/:name") { ctx =>
+    arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
   }
-  app.Serve(8080u16)
+  app.Listen(8080)
 }`
     },
     controller: {
@@ -412,21 +411,21 @@ $ lin run .`
       badge: "arbor.web · :id & RouteGroup",
       source: "src/web/router_sugar.lin · examples/01_hello_starter.lin",
       en: {
-        title: "7-Line Hello World, :id Params & RouteGroup",
-        desc: "Write concise routes with GetPublic, Get/Post/Put/Patch/Delete, :id path params, and ?query helpers while automatically deriving OpenAPI 3.1 {id} schemas and enforcing ARBOR001.",
+        title: "6-Line Hello World, :id Params & RouteGroup",
+        desc: "Start with arbor.New(), app.Public, arbor.Text/Json/Html, and app.Listen(8080)—or graduate seamlessly to RouteGroup, policy-protected Get/Post/Put/Patch/Delete, and OpenAPI 3.1 {id} schemas under ARBOR001.",
         points: [
-          "Static routes execute on an O(1) method-partitioned map (zero extra allocations).",
-          "Protected shortcuts fail-closed on empty policyName; public shortcuts require publicReason.",
-          "app.Serve(8080u16) marks ready, applies LIN_MEMLIMIT, and handles SIGINT/SIGTERM drain."
+          "Zero stutter: arbor.New(), arbor.Text/Json/Html, ctx.ParamOr, app.Public, and app.Listen(8080).",
+          "Protected shortcuts fail-closed on empty policyName; public mutation routes require publicReason.",
+          "app.Listen(8080) marks ready, applies LIN_MEMLIMIT, and handles SIGINT/SIGTERM graceful drain."
         ]
       },
       zh: {
-        title: "7 行 Hello World、:id 参数与 RouteGroup",
-        desc: "使用 GetPublic、Get/Post/Put/Patch/Delete、:id 路径参数与 ?query 辅助快速编写接口，自动推导 OpenAPI 3.1 {id} 文档并严格执行 ARBOR001 护栏。",
+        title: "6 行极简启动、:id 参数与 RouteGroup",
+        desc: "用 arbor.New()、app.Public、arbor.Text/Json/Html 与 app.Listen(8080) 六行起飞，无缝平滑演进至 RouteGroup、策略保护写路由与 OpenAPI 3.1 {id} 文档。",
         points: [
-          "静态路由走按方法分表的 O(1) 哈希快路径（零额外分配），优先级高于 :param。",
-          "受保护路由空 policyName 或公开路由空 publicReason 均在注册期 fail-closed 拦截。",
-          "app.Serve(8080u16) 一行完成 MarkReady、LIN_MEMLIMIT 内存软上限与优雅停机。"
+          "零啰嗦语法糖：arbor.New()、arbor.Text/Json/Html、ctx.ParamOr、app.Public 与 app.Listen(8080)。",
+          "受保护路由空 policyName 或公开写路由空 publicReason 均在注册期 fail-closed 拦截。",
+          "app.Listen(8080) 一行完成 MarkReady、LIN_MEMLIMIT 内存软上限与优雅停机。"
         ]
       },
       code: `import arbor

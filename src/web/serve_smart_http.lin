@@ -8,6 +8,17 @@ import std.time
 import arbor.core as tcore
 
 def ArborApp {
+	/// Concise `I64` port shorthand (`app.Listen(8080)`): validates `1..=65535`, marks ready,
+	/// applies `SetMemoryLimit`, and serves on `SmartHttpAdapter` until `SIGINT`/`SIGTERM`.
+	pub fun Listen(self, port: I64) {
+		if port < 1 || port > 65535 {
+			panic ("arbor: app.Listen port must be in 1..=65535, got " + port.ToString())
+		}
+		if let .Err(e) = self.Serve(port as U16) {
+			panic ("arbor: app.Listen(" + port.ToString() + ") failed: " + e.ToString())
+		}
+	}
+
 	/// Marks the app ready, binds `cfg.host:port` on `SmartHttpAdapter` (`ka=0`, zero-copy `SendFile`,
 	/// `SetMemoryLimit`), and serves until `SIGINT`/`SIGTERM` triggers graceful drain.
 	pub fun Serve(self, port: U16) -> Unit ! tcore.ArborError {

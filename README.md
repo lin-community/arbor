@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **[Developer Site](https://lin-community.github.io/arbor/)** · **[Examples](examples/)** · **[LLM Reference (`llms.txt`)](llms.txt)**
 
-**Full-stack web engineering, rooted in [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`** (companion to [grove](https://github.com/lin-community/grove)). `arbor` (`v0.4.0`) unites **Single-Port 4-in-1** (HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP on one `:8080` port), compile-time zero-reflection **`@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`** (`ARBOR001` enforced at compile time), **`std.hot` Ed25519 Signed Live-Reload** (`HotReloadManager` + `/_admin/hot/revert`), **`@Embed` Single-Binary SPA** (`ETag`/`304`), 7-line Hello World & `RouteGroup`/`:id` ergonomics, `smart-http` kernel zero-copy `SendFile`, `std.runtime.SetMemoryLimit` (`LIN_MEMLIMIT`), native `SIGINT`/`SIGTERM` graceful shutdown, opt-in community LEGO adapters, 5-layer hardened `/_install` wizard, zero-CDN `/_docs` OpenAPI 3.1 UI, `ARBOR001`–`ARBOR010` guardrails, and opt-in MLPS3 / GM-TLCP / PQC compliance.
+**Full-stack web engineering, rooted in [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`** (companion to [grove](https://github.com/lin-community/grove)). `arbor` (`v0.4.0`) unites **Single-Port 4-in-1** (HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP on one `:8080` port), compile-time zero-reflection **`@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`** (`ARBOR001` enforced at compile time), **`std.hot` Ed25519 Signed Live-Reload** (`HotReloadManager` + `/_admin/hot/revert`), **`@Embed` Single-Binary SPA** (`ETag`/`304`), 6-line Hello World & `RouteGroup`/`:id` ergonomics, `smart-http` kernel zero-copy `SendFile`, `std.runtime.SetMemoryLimit` (`LIN_MEMLIMIT`), native `SIGINT`/`SIGTERM` graceful shutdown, opt-in community LEGO adapters, 5-layer hardened `/_install` wizard, zero-CDN `/_docs` OpenAPI 3.1 UI, `ARBOR001`–`ARBOR010` guardrails, and opt-in MLPS3 / GM-TLCP / PQC compliance.
 
 ## Installation
 
@@ -22,18 +22,17 @@ arbor = { pkg = "lin-community/arbor", version = "0.4.0" }
 # arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = [] }
 ```
 
-## 7-Line Hello World
+## 6-Line Hello World
 
 ```lin
 import arbor
 
-fun Run() -> Unit ! arbor.ArborError {
-	let app = try arbor.ArborApp.Default()
-	try app.GetPublic("/hello/:name", "public greeting") { ctx, _ =>
-		let name = ctx.Param("name") ?? "world"
-		.Ok(arbor.ArborResponse.Json(200, #"{"hello":""# + name + "\"}"))
+fun Main() {
+	let app = arbor.New()
+	app.Public("/hello/:name") { ctx =>
+		arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
 	}
-	app.Serve(8080u16)
+	app.Listen(8080)
 }
 ```
 
@@ -100,12 +99,12 @@ Verified on `aarch64-macos` (`lin 0.22.0-rc.1`):
   - `--features lego`: `native --include-tests`, `x86_64-linux`
   - `--features pro,gov-pqc`: `native --include-tests`, `x86_64-linux`
   - minimal core (`--features ""`): `native --include-tests`, `wasm32-wasi`
-  - CLI (`./cmd/arbor`): `native --include-tests` · Examples (`01..05`): `5/5`
-- **Test Suites (`lin test --no-cache -j 1`, 271 runs across 8 suites)**:
-  - Default (`starter` 4-in-1 HTTP+WS+SSE+MCP + zero-copy `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + radix router + onion middleware): **`35/35`** (`none` & `--race`)
-  - LEGO (`--features lego`, all 7 LEGO round-trip E2E): **`36/36`**
-  - Full (`--features pro,gov-pqc`): **`51/51`** (`none` & `--race`)
-  - Minimal core (`--features ""`): **`29/29`** · `smart-http` only: **`33/33`** · CLI (`./cmd/arbor`): **`1/1`**
+  - CLI (`./cmd/arbor`): `native --include-tests` · Examples (`01_hello` + `01..05`): `6/6`
+- **Test Suites (`lin test --no-cache -j 1`, 278 runs across 8 suites)**:
+  - Default (`starter` 4-in-1 HTTP+WS+SSE+MCP + zero-copy `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + radix router + onion middleware): **`36/36`** (`none` & `--race`)
+  - LEGO (`--features lego`, all 7 LEGO round-trip E2E): **`37/37`**
+  - Full (`--features pro,gov-pqc`): **`52/52`** (`none` & `--race`)
+  - Minimal core (`--features ""`): **`30/30`** · `smart-http` only: **`34/34`** · CLI (`./cmd/arbor`): **`1/1`**
 - **Microbenchmarks (`lin bench --samples 3 --time 150ms`)**:
   - `BenchArborDispatchApi`: **`572.7 ns`** (`129 B`, `2 allocs`, -39.0% latency vs v0.3.0)
   - `BenchArborHealthzFastPath`: **`1.1 us`** (`721 B`, `6 allocs`)

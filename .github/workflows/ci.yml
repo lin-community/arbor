@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for ex in examples/01_hello_starter.lin examples/02_smart_http_server.lin examples/03_crud_auth_policy.lin examples/05_controller_4in1.lin; do
+          for ex in examples/01_hello.lin examples/01_hello_starter.lin examples/02_smart_http_server.lin examples/03_crud_auth_policy.lin examples/05_controller_4in1.lin; do
             echo "==> $ex"
             lin check --deny-warnings "$ex"
           done

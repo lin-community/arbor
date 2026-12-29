@@ -283,3 +283,50 @@ fun TestV040_WsRouteArbor001AndSessionErgonomics(t: ^testing.Test) {
 	// Sending after close fails cleanly
 	t.Assert(sess.SendText("after-close").IsErr())
 }
+
+@Test
+fun TestV040_SixLineQuickstartSugarHelpers(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.Default())
+	app.Public("/hello/:name") { ctx => tweb.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!") }
+	app.Public("/json-ping") { _ctx =>
+		tweb.Json(#"{"ok":true}"#)
+	}
+	app.Public("/page") { _ctx => tweb.Html("<h1>Arbor</h1>") }
+	app.PublicPost("/echo", "public echo test") { _ctx, body => tweb.Text("echo:" + body) }
+	let grp = app.Group("/api", "api")
+	grp.Public("/hi/:who") { ctx => tweb.Text("hi " + ctx.ParamOr("who", "guest")) }
+	app.MarkReady()
+
+	let r1 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/hello/Arbor" })
+	t.Equal(r1.status, 200)
+	t.Assert(r1.contentType.Contains("text/plain"))
+	t.Equal(r1.body, "Hello, Arbor!")
+
+	let r2 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/json-ping" })
+	t.Equal(r2.status, 200)
+	t.Assert(r2.contentType.Contains("application/json"))
+	t.Equal(r2.body, #"{"ok":true}"#)
+
+	let r3 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/page" })
+	t.Equal(r3.status, 200)
+	t.Assert(r3.contentType.Contains("text/html"))
+	t.Equal(r3.body, "<h1>Arbor</h1>")
+
+	let r4 = app.DispatchRequest(tweb.ArborRequest{ method: "POST"; path: "/echo"; body: "ping" })
+	t.Equal(r4.status, 200)
+	t.Equal(r4.body, "echo:ping")
+
+	let r5 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/hi/lin" })
+	t.Equal(r5.status, 200)
+	t.Equal(r5.body, "hi lin")
+
+	// Verify ParamOr fallback on non-param route
+	let resolver = t.AssertOk(tcore.TrustedProxyResolver.FromCidrs([]))
+	let rawCtx = tcore.ArborRequestContext.New(
+		"127.0.0.1",
+		Map[String, String].New(),
+		resolver,
+		time.Duration.FromSeconds(5),
+	)
+	t.Equal(rawCtx.ParamOr("name", "Lin"), "Lin")
+}

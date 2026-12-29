@@ -354,6 +354,8 @@ pub trait RequestContext {
 	pub fun ClientMeta(self) -> ClientMeta
 	/// Returns a matched route path parameter (e.g. `"/users/:id"` -> `ctx.Param("id")`), or `.None`.
 	pub fun Param(self, name: String) -> ?String
+	/// Returns a matched route path parameter or `fallback` when absent or empty.
+	pub fun ParamOr(self, name: String, fallback: String) -> String
 	/// Returns a URL query parameter (e.g. `"?page=2"` -> `ctx.Query("page")`), or `.None`.
 	pub fun Query(self, name: String) -> ?String
 	/// Returns a URL query parameter or `fallback` when absent or empty.
@@ -590,6 +592,13 @@ def ArborRequestContext: RequestContext {
 		match pOpt {
 			.Some(m) => m.Get(name)
 			.None => .None
+		}
+	}
+
+	pub fun ParamOr(self, name: String, fallback: String) -> String {
+		match self.Param(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
 		}
 	}
 

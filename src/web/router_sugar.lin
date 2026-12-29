@@ -161,6 +161,29 @@ def ArborApp {
 		}
 	}
 
+	/// Concise `GET` public route shorthand with explicit `.Public` opt-in (`ARBOR001`-compliant)
+	/// and a 1-arg `{ ctx => response }` handler returning `ArborResponse` directly.
+	pub fun Public(self, path: String, handler: (dyn tcore.RequestContext) -> ArborResponse) {
+		match self.GetPublic(path, "explicit app.Public route", (ctx, _body) => .Ok(handler(ctx))) {
+			.Ok(_) => {}
+			.Err(e) => panic ("arbor: app.Public(" + path + ") failed: " + e.ToString())
+		}
+	}
+
+	/// Concise `POST` public route shorthand requiring explicit non-empty `publicReason` (`ARBOR001`)
+	/// and returning `ArborResponse` directly.
+	pub fun PublicPost(
+		self,
+		path: String,
+		publicReason: String,
+		handler: (dyn tcore.RequestContext, String) -> ArborResponse,
+	) {
+		match self.PostPublic(path, publicReason, (ctx, body) => .Ok(handler(ctx, body))) {
+			.Ok(_) => {}
+			.Err(e) => panic ("arbor: app.PublicPost(" + path + ") failed: " + e.ToString())
+		}
+	}
+
 	/// Registers a public `GET` route with explicit `publicReason` (`ARBOR001` enforced).
 	pub fun GetPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Unit ! tcore.ArborError {
 		let meta = try BuildPublicMeta("GET", path, publicReason, "")
@@ -242,6 +265,14 @@ def RouteGroup {
 			return self.app.RegisterRouteWithMiddlewares(meta, self.middlewares, handler)
 		}
 		self.app.RegisterRoute(meta, handler)
+	}
+
+	/// Concise `GET` public route shorthand under this group's prefix (`ARBOR001`-compliant).
+	pub fun Public(self, subPath: String, handler: (dyn tcore.RequestContext) -> ArborResponse) {
+		match self.GetPublic(subPath, "explicit group.Public route", (ctx, _body) => .Ok(handler(ctx))) {
+			.Ok(_) => {}
+			.Err(e) => panic ("arbor: group.Public(" + subPath + ") failed: " + e.ToString())
+		}
 	}
 
 	/// Registers a public `GET` route under this group's prefix (`ARBOR001` enforced).

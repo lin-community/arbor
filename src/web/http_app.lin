@@ -191,6 +191,13 @@ def RouteParamContext: tcore.RequestContext {
 		self.inner.Param(name)
 	}
 
+	pub fun ParamOr(self, name: String, fallback: String) -> String {
+		match self.Param(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
+		}
+	}
+
 	pub fun Query(self, name: String) -> ?String {
 		if let .Some(m) = self.query {
 			if let .Some(v) = m.Get(name) {

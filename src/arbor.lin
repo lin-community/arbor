@@ -117,9 +117,11 @@ pub import arbor.web {
 	HotReloadMode
 	HotReloadReport
 	HotReloadStatus
+	Html
 	HtmlViewEngine
 	IfNoneMatchMatches
 	InstallRouteHandler
+	Json
 	McpTool
 	NormalizeEmbeddedAssetPath
 	Patch
@@ -136,6 +138,7 @@ pub import arbor.web {
 	SdkAdapterKind
 	SseHeartbeatFrame
 	Summary
+	Text
 	ArborApp
 	ArborMiddleware
 	ArborRequest
@@ -187,6 +190,14 @@ pub import arbor.install {
 
 @When(BuildTarget.HAS_FS)
 pub import arbor.install { DirInstallDbAdapter; FileInstallLockStore }
+
+/// Zero-config quickstart constructor creating an `ArborApp` with secure defaults (`ArborConfig.Default()`).
+pub fun New() -> ArborApp {
+	match ArborApp.Default() {
+		.Ok(app) => app
+		.Err(e) => panic ("arbor: New() failed: " + e.ToString())
+	}
+}
 
 /// Returns the semantic version string of `arbor`.
 pub fun Version() -> String {

@@ -4,7 +4,7 @@
 
 **[开发者门户](https://lin-community.github.io/arbor/)** · **[示例项目](examples/)** · **[AI 参考 (`llms.txt`)](llms.txt)**
 
-**根植 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0` 原生，疾速构筑全栈服务**（与 [grove](https://github.com/lin-community/grove) 生态一脉相承）。`arbor`（`v0.4.0`）原生吃透 Lin 0.22 语言红利：支持 **单端口 4 合 1 引擎**（HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP 共用 `:8080`）、**编译期零反射 `@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`**（编译期熔断 `ARBOR001`）、**`std.hot` Ed25519 签名热更新**（`HotReloadManager` + `/_admin/hot/revert`）、**`@Embed` 单二进制 SPA**（`ETag`/`304`）、7 行 Hello World 与 `RouteGroup`/`:id`、`smart-http` 内核零拷贝 `SendFile`、`std.runtime.SetMemoryLimit`（`LIN_MEMLIMIT`）、原生 `SIGINT`/`SIGTERM` 优雅停机、按需社区乐高适配器、5 层加固 `/_install`、零 CDN `/_docs` OpenAPI 3.1 与三级等保 / 国密 TLCP / 抗量子合规基座。
+**根植 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0` 原生，疾速构筑全栈服务**（与 [grove](https://github.com/lin-community/grove) 生态一脉相承）。`arbor`（`v0.4.0`）原生吃透 Lin 0.22 语言红利：支持 **单端口 4 合 1 引擎**（HTTP + RFC 6455 WebSocket + SSE + MCP Streamable HTTP 共用 `:8080`）、**编译期零反射 `@Controller`/`@Get`/`@Ws`/`@McpTool` + `std.gen`**（编译期熔断 `ARBOR001`）、**`std.hot` Ed25519 签名热更新**（`HotReloadManager` + `/_admin/hot/revert`）、**`@Embed` 单二进制 SPA**（`ETag`/`304`）、6 行极简启动与 `RouteGroup`/`:id`、`smart-http` 内核零拷贝 `SendFile`、`std.runtime.SetMemoryLimit`（`LIN_MEMLIMIT`）、原生 `SIGINT`/`SIGTERM` 优雅停机、按需社区乐高适配器、5 层加固 `/_install`、零 CDN `/_docs` OpenAPI 3.1 与三级等保 / 国密 TLCP / 抗量子合规基座。
 
 ## 安装
 
@@ -22,18 +22,17 @@ arbor = { pkg = "lin-community/arbor", version = "0.4.0" }
 # arbor = { pkg = "lin-community/arbor", version = "0.4.0", features = [] }
 ```
 
-## 7 行 Hello World
+## 6 行极简启动
 
 ```lin
 import arbor
 
-fun Run() -> Unit ! arbor.ArborError {
-	let app = try arbor.ArborApp.Default()
-	try app.GetPublic("/hello/:name", "public greeting") { ctx, _ =>
-		let name = ctx.Param("name") ?? "world"
-		.Ok(arbor.ArborResponse.Json(200, #"{"hello":""# + name + "\"}"))
+fun Main() {
+	let app = arbor.New()
+	app.Public("/hello/:name") { ctx =>
+		arbor.Text("Hello, " + ctx.ParamOr("name", "Lin") + "!")
 	}
-	app.Serve(8080u16)
+	app.Listen(8080)
 }
 ```
 
@@ -100,12 +99,12 @@ arbor/
   - `--features lego`：`native --include-tests`、`x86_64-linux`
   - `--features pro,gov-pqc`：`native --include-tests`、`x86_64-linux`
   - 极简核心（`--features ""`）：`native --include-tests`、`wasm32-wasi`
-  - CLI（`./cmd/arbor`）：`native --include-tests` · 示例（`01..05`）：`5/5`
-- **测试矩阵（`lin test --no-cache -j 1`，8 组共 271 项）**：
-  - 默认（`starter` 4 合 1 HTTP+WS+SSE+MCP + 零拷贝 `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + 基数树 + 洋葱中间件）：**`35/35`**（`none` 与 `--race`）
-  - 乐高（`--features lego`，全部 7 项乐高端到端闭环）：**`36/36`**
-  - 全量（`--features pro,gov-pqc`）：**`51/51`**（`none` 与 `--race`）
-  - 极简核心（`--features ""`）：**`29/29`** · 仅 `smart-http`：**`33/33`** · CLI（`./cmd/arbor`）：**`1/1`**
+  - CLI（`./cmd/arbor`）：`native --include-tests` · 示例（`01_hello` + `01..05`）：`6/6`
+- **测试矩阵（`lin test --no-cache -j 1`，8 组共 278 项）**：
+  - 默认（`starter` 4 合 1 HTTP+WS+SSE+MCP + 零拷贝 `SendFile` + `@Embed` SPA + `std.hot` + `ArborGen` + 基数树 + 洋葱中间件）：**`36/36`**（`none` 与 `--race`）
+  - 乐高（`--features lego`，全部 7 项乐高端到端闭环）：**`37/37`**
+  - 全量（`--features pro,gov-pqc`）：**`52/52`**（`none` 与 `--race`）
+  - 极简核心（`--features ""`）：**`30/30`** · 仅 `smart-http`：**`34/34`** · CLI（`./cmd/arbor`）：**`1/1`**
 - **微基准（`lin bench --samples 3 --time 150ms`）**：
   - `BenchArborDispatchApi`：**`572.7 ns`**（`129 B`，`2 allocs`，较 v0.3.0 延迟再降 39.0%）
   - `BenchArborHealthzFastPath`：**`1.1 us`**（`721 B`，`6 allocs`）

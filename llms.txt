@@ -107,9 +107,11 @@
 - `pub import arbor.web { HotReloadMode }`
 - `pub import arbor.web { HotReloadReport }`
 - `pub import arbor.web { HotReloadStatus }`
+- `pub import arbor.web { Html }`
 - `pub import arbor.web { HtmlViewEngine }`
 - `pub import arbor.web { IfNoneMatchMatches }`
 - `pub import arbor.web { InstallRouteHandler }`
+- `pub import arbor.web { Json }`
 - `pub import arbor.web { McpTool }`
 - `pub import arbor.web { NormalizeEmbeddedAssetPath }`
 - `pub import arbor.web { Patch }`
@@ -126,6 +128,7 @@
 - `pub import arbor.web { SdkAdapterKind }`
 - `pub import arbor.web { SseHeartbeatFrame }`
 - `pub import arbor.web { Summary }`
+- `pub import arbor.web { Text }`
 - `pub import arbor.web { ArborApp }`
 - `pub import arbor.web { ArborMiddleware }`
 - `pub import arbor.web { ArborRequest }`
@@ -162,6 +165,7 @@
 - `pub import arbor.install { MemoryInstallLockStore }`
 - `pub import arbor.install { DirInstallDbAdapter }` [HAS_FS]
 - `pub import arbor.install { FileInstallLockStore }` [HAS_FS]
+- `pub fun New() -> ArborApp` — Zero-config quickstart constructor creating an `ArborApp` with secure defaults (`ArborConfig.Default()`).
 - `pub fun Version() -> String` — Returns the semantic version string of `arbor`.
 
 ## Module `arbor.core` [Requires: `HAS_PROCESS`]
@@ -205,7 +209,7 @@
 - `pub fun TrustedProxyResolver.ResolveClientIp(self, peerIp: String, xForwardedFor: Option[String]) -> String` — Resolves the trustworthy client IP given `peerIp` and optional `X-Forwarded-For` header.
 - `pub fun AsciiEqualFold(a: String, b: String) -> Bool` — Zero-allocation ASCII case-insensitive string equality check.
 - `pub fun LookupHeaderCI(headers: Map[String,String], name: String) -> Option[String]` — Case-insensitive HTTP header lookup helper (zero intermediate string allocations).
-- `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — 1. RequestContext DIP trait (Spec 86 §2.2).
+- `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun ParamOr(self, name: String, fallback: String) -> String fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — 1. RequestContext DIP trait (Spec 86 §2.2).
 - `pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String` — Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
 - `pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String,String]` — Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
 - `pub struct ArborRequestContext { /* private fields */ }` — Thread-safe concrete `RequestContext` backed by RFC 9562 UUIDv7 trace IDs and monotonic deadlines.
@@ -224,6 +228,7 @@
 - `pub fun ArborRequestContext.Header(self, name: String) -> Option[String]`
 - `pub fun ArborRequestContext.ClientMeta(self) -> ClientMeta`
 - `pub fun ArborRequestContext.Param(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.ParamOr(self, name: String, fallback: String) -> String`
 - `pub fun ArborRequestContext.Query(self, name: String) -> Option[String]`
 - `pub fun ArborRequestContext.QueryOr(self, name: String, fallback: String) -> String`
 - `pub const VERSION: String` — Semantic version of the `arbor` framework aligned with `lin.toml`.
@@ -891,6 +896,7 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun RouteParamContext.Header(self, name: String) -> Option[String]`
 - `pub fun RouteParamContext.ClientMeta(self) -> tcore.ClientMeta`
 - `pub fun RouteParamContext.Param(self, name: String) -> Option[String]`
+- `pub fun RouteParamContext.ParamOr(self, name: String, fallback: String) -> String`
 - `pub fun RouteParamContext.Query(self, name: String) -> Option[String]`
 - `pub fun RouteParamContext.QueryOr(self, name: String, fallback: String) -> String`
 - `pub struct ArborApp { /* private fields */ }` — Explicit, zero-magic `arbor` application container.
@@ -958,11 +964,16 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborResponse.WithCacheControl(self, directive: String) -> ArborResponse` — Sets a safe `Cache-Control` response header.
 - `pub fun ArborResponse.WithAttachmentFilename(self, filename: String) -> ArborResponse` — Marks this response as an attachment download with RFC 5987 safe filename sanitization.
 - `pub fun ArborResponse.ToJson(self) -> String` — Serializes this `ArborResponse` to deterministic JSON for `DispatchJson` / Sans-IO host bridges.
+- `pub fun Text(body: String) -> ArborResponse` — Concise `200 OK` UTF-8 plain-text response shorthand (`arbor.Text("Hello!")`).
+- `pub fun Json(body: String) -> ArborResponse` — Concise `200 OK` JSON response shorthand (`arbor.Json(#"{"ok":true}"#)`).
+- `pub fun Html(body: String) -> ArborResponse` — Concise `200 OK` HTML response shorthand with `DefaultSecurityHeaders` (`arbor.Html("<h1>Hi</h1>")`).
 - `pub fun ValidateSendFilePath(rawPath: String) -> Result[String,tcore.ArborError]` — Validates a direct server-side file path passed to `ArborResponse.File` / `FileRange`
 - `pub fun ResolveSafeStaticPath(rootDir: String, requestSubPath: String) -> Result[String,tcore.ArborError]` — Resolves an untrusted static URL sub-path safely beneath `rootDir`.
 - `pub fun GuessMimeFromPath(path: String) -> String` — Infers a safe HTTP `Content-Type` from `path`'s extension (defaults to `application/octet-stream`).
 - `pub struct RouteGroup { /* private fields */ }` — Scoped route prefix & middleware builder created via `app.Group(prefix, moduleName)`.
 - `pub fun ArborApp.Group(self, prefix: String, moduleName: String) -> RouteGroup` — Creates a scoped `RouteGroup` sharing `prefix` and OpenAPI `moduleName`.
+- `pub fun ArborApp.Public(self, path: String, handler: Func(dyn tcore.RequestContext)->ArborResponse)` — Concise `GET` public route shorthand with explicit `.Public` opt-in (`ARBOR001`-compliant)
+- `pub fun ArborApp.PublicPost(self, path: String, publicReason: String, handler: Func(dyn tcore.RequestContext,String)->ArborResponse)` — Concise `POST` public route shorthand requiring explicit non-empty `publicReason` (`ARBOR001`)
 - `pub fun ArborApp.GetPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `GET` route with explicit `publicReason` (`ARBOR001` enforced).
 - `pub fun ArborApp.PostPublic(self, path: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `POST` route with explicit `publicReason` (`ARBOR001` enforced).
 - `pub fun ArborApp.Get(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `GET` route (`ARBOR001` requires non-empty `policyName`).
@@ -972,6 +983,7 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborApp.Delete(self, path: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `DELETE` route (`ARBOR001` requires non-empty `policyName`).
 - `pub fun RouteGroup.Use(self, mw: ArborMiddleware) -> RouteGroup` — Appends a middleware executed on every route registered through this group (outermost first).
 - `pub fun RouteGroup.Group(self, subPrefix: String, subModule: String) -> RouteGroup` — Creates a nested sub-group inheriting this group's prefix and middlewares.
+- `pub fun RouteGroup.Public(self, subPath: String, handler: Func(dyn tcore.RequestContext)->ArborResponse)` — Concise `GET` public route shorthand under this group's prefix (`ARBOR001`-compliant).
 - `pub fun RouteGroup.GetPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `GET` route under this group's prefix (`ARBOR001` enforced).
 - `pub fun RouteGroup.PostPublic(self, subPath: String, publicReason: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a public `POST` route under this group's prefix (`ARBOR001` enforced).
 - `pub fun RouteGroup.Get(self, subPath: String, policyName: String, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Registers a policy-protected `GET` route under this group's prefix (`ARBOR001` enforced).
@@ -990,6 +1002,7 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun GenerateTsTypes(dtos: List[TsDtoSpec]) -> String` — Generates zero-dependency `types.ts` containing RFC 9457 `ProblemDetail`, `CursorPage<T>`,
 - `pub fun GenerateTsClient(endpoints: List[TsEndpointSpec]) -> String` — Generates zero-dependency `client.ts` with pluggable `HttpAdapter`, auto-401 refresh rotation,
 - `pub fun GenerateAdapter(kind: SdkAdapterKind) -> String` — Generates a ~20-line zero-dependency `HttpAdapter` implementation for `fetch`, `uni.request`, or `Taro.request`.
+- `pub fun ArborApp.Listen(self, port: I64)` — Concise `I64` port shorthand (`app.Listen(8080)`): validates `1..=65535`, marks ready,
 - `pub fun ArborApp.Serve(self, port: U16) -> Result[Unit,tcore.ArborError]` — Marks the app ready, binds `cfg.host:port` on `SmartHttpAdapter` (`ka=0`, zero-copy `SendFile`,
 - `pub fun ArborApp.ServeOn(self, host: String, port: U16) -> Result[Unit,tcore.ArborError]` — Marks the app ready, binds `host:port` on `SmartHttpAdapter`, and serves until `SIGINT`/`SIGTERM`.
 - `pub fun DrainArborApp(app: ArborApp, drainTimeout: time.Duration) -> I64` — Transitions `app` into `Draining` (`/readyz` immediately flips to `503 Service Unavailable`),
