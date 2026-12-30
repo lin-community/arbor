@@ -1,0 +1,409 @@
+//! Architecture guardrail scanners (`ARBOR001`–`ARBOR008`) and lexical helpers for `arbor check`.
+
+import std.strings
+
+fun IsForbiddenJunkDirName(name: String) -> Bool {
+	let lower = name.ToAsciiLower()
+	lower == "utils" || lower == "common" || lower == "helpers" || lower == "misc" || lower == "temp"
+}
+
+fun CollectPubStructNames(src: String, out: List[String]) {
+	let lines = src.Split("\n")
+	var i: I64 = 0
+	for i < lines.Len() {
+		let t = lines[i].Trim()
+		if t.StartsWith("pub struct ") {
+			let name = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			if name.Len() > 0 {
+				out.Push(name)
+			}
+		}
+		i += 1
+	}
+}
+
+fun CheckServiceGuardrails(
+	path: String,
+	src: String,
+	selfMod: String,
+	selfEntity: String,
+	selfPluralCamel: String,
+	allMods: List[String],
+	violations: List[CheckViolation],
+) {
+	let lines = src.Split("\n")
+	let allowedRepo1 = selfEntity + "Repo"
+	let allowedRepo2 = selfPluralCamel + "Repo"
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+		if t.Len() > 0 {
+			// ARBOR010: service.lin pub struct must end with Service.
+			if t.StartsWith("pub struct ") {
+				let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+				if sName.Len() > 0 && !sName.EndsWith("Service") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR010"
+						message: "service.lin struct '" + sName + "' must end with 'Service'"
+					})
+				}
+			}
+			// ARBOR009: check explicit `<other>.repo` references.
+			var oi: I64 = 0
+			for oi < allMods.Len() {
+				let other = allMods[oi]
+				if other != selfMod && code.Contains(other + ".repo") {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "cross-module repo reference '" + other + ".repo' forbidden; call *Service only"
+					})
+				}
+				oi += 1
+			}
+			// ARBOR009: scan all `*Repo` identifiers; reject any Repo not belonging to this module.
+			let idents = ExtractIdentTokens(code)
+			var ii: I64 = 0
+			for ii < idents.Len() {
+				let id = idents[ii]
+				if id.Len() > 4 && id.EndsWith("Repo") && id != allowedRepo1 && id != allowedRepo2 {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "cross-module repository '" + id + "' forbidden in app/modules/" +
+							selfMod + "/service.lin; call cross-module *Service instead"
+					})
+				}
+				ii += 1
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckPureDomainFile(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+		if t == "import db" || t.StartsWith("import db.") || t == "import sql_builder" ||
+				t.Contains(".repo") || t.Contains(".service") || t.Contains(".handler") {
+			violations.Push(CheckViolation{
+				file: path
+				line: lineNo
+				rule: "ARBOR009"
+				message: "model.lin/schema.lin must stay pure and must not import db/repo/service/handler"
+			})
+		} else if t.Len() > 0 {
+			let idents = ExtractIdentTokens(code)
+			var ii: I64 = 0
+			for ii < idents.Len() {
+				let id = idents[ii]
+				if (id.Len() > 4 && id.EndsWith("Repo")) ||
+						(id.Len() > 7 && id.EndsWith("Service")) ||
+						(id.Len() > 7 && id.EndsWith("Handler")) {
+					violations.Push(CheckViolation{
+						file: path
+						line: lineNo
+						rule: "ARBOR009"
+						message: "model.lin/schema.lin must not depend on '" + id + "'"
+					})
+				}
+				ii += 1
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckSchemaNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub struct ") {
+			let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			let ok = sName.EndsWith("Req") || sName.EndsWith("Query") || sName.EndsWith("Resp") ||
+				sName.EndsWith("Dto") || sName.EndsWith("Item")
+			if sName.Len() > 0 && !ok {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "schema.lin pub struct '" + sName + "' must end with Req|Query|Resp|Dto|Item"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckPolicyNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub fun ") {
+			let fnName = FirstIdentToken(t.Slice(8, t.Len()).Trim())
+			let ok = fnName == "New" || fnName.StartsWith("Can") || fnName.StartsWith("Authorize") ||
+				fnName.StartsWith("Require")
+			if fnName.Len() > 0 && !ok {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "policy.lin pub fun '" + fnName + "' must start with Can|Authorize|Require"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckRepoNaming(path: String, src: String, violations: List[CheckViolation]) {
+	let lines = src.Split("\n")
+	var li: I64 = 0
+	for li < lines.Len() {
+		let t = StripLineCommentAndStrings(lines[li]).Trim()
+		if t.StartsWith("pub struct ") {
+			let sName = FirstIdentToken(t.Slice(11, t.Len()).Trim())
+			if sName.Len() > 0 && !sName.EndsWith("Repo") {
+				violations.Push(CheckViolation{
+					file: path
+					line: li + 1
+					rule: "ARBOR010"
+					message: "repo.lin pub struct '" + sName + "' must end with 'Repo'"
+				})
+			}
+		}
+		li += 1
+	}
+}
+
+fun CheckHandlerGuardrails(
+	path: String,
+	src: String,
+	modelNames: List[String],
+	maxHandlerLines: I64,
+	violations: List[CheckViolation],
+) {
+	let lines = src.Split("\n")
+	var inFun = false
+	var funStartLine: I64 = 0
+	var funName = ""
+	var braceDepth: I64 = 0
+
+	var li: I64 = 0
+	for li < lines.Len() {
+		let code = StripLineCommentAndStrings(lines[li])
+		let t = code.Trim()
+		let lineNo = li + 1
+
+		// ARBOR009: forbid returning raw model.lin entity from any pub fun in handler.lin.
+		if t.StartsWith("pub fun ") {
+			let arrowIdx = FindSubstrCli(t, "->", 0)
+			if arrowIdx > 0 {
+				var retPart = t.Slice(arrowIdx + 2, t.Len())
+				let braceIdx = FindCharIndex(retPart, b'{')
+				if braceIdx >= 0 {
+					retPart = retPart.Slice(0, braceIdx)
+				}
+				let retTokens = ExtractIdentTokens(retPart)
+				var ti: I64 = 0
+				for ti < retTokens.Len() {
+					var mi: I64 = 0
+					for mi < modelNames.Len() {
+						if retTokens[ti] == modelNames[mi] {
+							violations.Push(CheckViolation{
+								file: path
+								line: lineNo
+								rule: "ARBOR009"
+								message: "handler.lin must not return raw model entity '" +
+									modelNames[mi] +
+									"'; return *Resp / CursorPage / ArborResponse / SafeHtml instead"
+							})
+						}
+						mi += 1
+					}
+					ti += 1
+				}
+			}
+		}
+
+		// ARBOR010: enforce --max-handler-lines per function in handler.lin.
+		if !inFun && (t.StartsWith("pub fun ") || t.StartsWith("fun ")) {
+			inFun = true
+			funStartLine = lineNo
+			let offset = if t.StartsWith("pub fun ") { 8 } else { 4 }
+			funName = FirstIdentToken(t.Slice(offset, t.Len()).Trim())
+			braceDepth = CountByte(code, b'{') - CountByte(code, b'}')
+			if braceDepth <= 0 && code.Contains("{") {
+				inFun = false
+			}
+		} else if inFun {
+			braceDepth = braceDepth + CountByte(code, b'{') - CountByte(code, b'}')
+			if braceDepth <= 0 {
+				let span = lineNo - funStartLine + 1
+				if span > maxHandlerLines {
+					violations.Push(CheckViolation{
+						file: path
+						line: funStartLine
+						rule: "ARBOR010"
+						message: "handler function '" + funName + "' spans " + span.ToString() +
+							" lines (exceeds --max-handler-lines=" + maxHandlerLines.ToString() +
+							")"
+					})
+				}
+				inFun = false
+				braceDepth = 0
+			}
+		}
+		li += 1
+	}
+}
+
+fun StripLineCommentAndStrings(line: String) -> String {
+	let bs = line.Bytes()
+	let n = bs.Len()
+	let sb = StringBuilder.WithCapacity(n)
+	var inStr = false
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if inStr {
+			if b == b'\\' && i + 1 < n {
+				i += 2
+				continue
+			}
+			if b == b'"' {
+				inStr = false
+			}
+			sb.AppendByte(b' ')
+			i += 1
+			continue
+		}
+		if b == b'"' {
+			inStr = true
+			sb.AppendByte(b' ')
+			i += 1
+			continue
+		}
+		if b == b'/' && i + 1 < n && bs[i + 1] == b'/' {
+			break
+		}
+		sb.AppendByte(b)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun ExtractIdentTokens(code: String) -> List[String] {
+	let out: List[String] = []
+	let bs = code.Bytes()
+	let n = bs.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		let isStart = (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+		if isStart {
+			let start = i
+			i += 1
+			for i < n {
+				let c = bs[i]
+				let ok = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_'
+				if !ok {
+					break
+				}
+				i += 1
+			}
+			out.Push(code.Slice(start, i))
+		} else {
+			i += 1
+		}
+	}
+	out
+}
+
+fun CountByte(s: String, target: U8) -> I64 {
+	let bs = s.Bytes()
+	var c: I64 = 0
+	var i: I64 = 0
+	for i < bs.Len() {
+		if bs[i] == target {
+			c += 1
+		}
+		i += 1
+	}
+	c
+}
+
+// ============================================================================
+// `arbor compliance check --profile mlps3 [--format json|sarif] [dir]`
+// ============================================================================
+
+/// Returns true if a non-comment code portion of `line` calls raw `Print(` or `Println(` (including inline blocks like `fun Bad() { Println("raw") }`).
+fun ContainsRawPrintCall(line: String) -> Bool {
+	let bs = line.Bytes()
+	let n = bs.Len()
+	var inStr = false
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if inStr {
+			if b == b'\\' && i + 1 < n {
+				i += 2
+				continue
+			}
+			if b == b'"' {
+				inStr = false
+			}
+			i += 1
+			continue
+		}
+		if b == b'"' {
+			inStr = true
+			i += 1
+			continue
+		}
+		if b == b'/' && i + 1 < n && bs[i + 1] == b'/' {
+			break
+		}
+		if b == b'P' {
+			let prevOk = i == 0 || !IsIdentByte(bs[i - 1])
+			if prevOk {
+				if MatchesAt(bs, i, "Println(") || MatchesAt(bs, i, "Print(") {
+					return true
+				}
+			}
+		}
+		i += 1
+	}
+	false
+}
+
+fun IsIdentByte(b: U8) -> Bool {
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'.'
+}
+
+fun MatchesAt(bs: Slice[U8], pos: I64, needle: String) -> Bool {
+	let nb = needle.Bytes()
+	if pos + nb.Len() > bs.Len() {
+		return false
+	}
+	var j: I64 = 0
+	for j < nb.Len() {
+		if bs[pos + j] != nb[j] {
+			return false
+		}
+		j += 1
+	}
+	true
+}

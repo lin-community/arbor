@@ -1,0 +1,444 @@
+//! `ArborApp` construction, lifecycle, governance, embedded assets, and WebSocket registration.
+
+import core.embed
+import arbor.core as tcore
+import arbor.security as tsec
+import prometheus
+import std.strings
+
+def ArborApp {
+	/// Creates a new `ArborApp` with secure development defaults (`ArborConfig.Default()`).
+	pub fun Default() -> ArborApp ! tcore.ArborError {
+		ArborApp.New(tcore.ArborConfig.Default())
+	}
+
+	/// Creates a new `ArborApp` with built-in Prometheus metrics registry and `Starting` lifecycle state.
+	pub fun New(cfg: tcore.ArborConfig) -> ArborApp ! tcore.ArborError {
+		try cfg.ValidateBase()
+		let resolver = try tcore.TrustedProxyResolver.FromCidrs(cfg.trustedProxies)
+		let reg = match prometheus.Registry.WithNamespace("arbor") {
+			.Ok(r) => r
+			.Err(e) => return .Err(tcore.ArborError.Internal("PROM_INIT_FAILED", e.ToString()))
+		}
+		let reqCounter: ?prometheus.Counter = match reg.Counter("http_requests_total", "Total HTTP requests handled by arbor") {
+			.Ok(c) => .Some(c)
+			.Err(_) => .None
+		}
+		let inFlightGauge: ?prometheus.Gauge = match reg.Gauge("http_inflight_requests", "Current in-flight HTTP requests") {
+			.Ok(g) => .Some(g)
+			.Err(_) => .None
+		}
+		let snapSlots = List[?^ArborRouteSnapshot].WithCapacity(MAX_ROUTE_SNAPSHOTS)
+		var si: I64 = 0
+		for si < MAX_ROUTE_SNAPSHOTS {
+			snapSlots.Push(.None)
+			si += 1
+		}
+		let st = box ArborAppState{
+			config: cfg
+			proxyResolver: resolver
+			routes: []
+			getRoutes: Map[String, ArborHandler].New()
+			postRoutes: Map[String, ArborHandler].New()
+			putRoutes: Map[String, ArborHandler].New()
+			patchRoutes: Map[String, ArborHandler].New()
+			deleteRoutes: Map[String, ArborHandler].New()
+			otherRoutes: Map[String, ArborHandler].New()
+			routeTrie: NewRouteTrieNode()
+			hasTrieRoutes: false
+			globalMiddlewares: []
+			staticDirs: []
+			embeddedDirs: []
+			wsRoutes: []
+			wsStaticMap: Map[String, RegisteredWsRoute].New()
+			policyEngine: .None
+			auditSink: .None
+			schemas: []
+			errorCodes: DefaultErrorCodes()
+			apiDocsConfig: ApiDocsConfig{
+				enabledInProd: cfg.apiDocsEnabledInProd
+				requireAdminInProd: cfg.apiDocsRequireAdmin
+			}
+			installWizard: .None
+			activeSnapIdx: NewPaddedAtomicI64(-1)
+			snapSlots: snapSlots
+			nextSnapSlot: 0
+			snapCowDetach: false
+			lifecycleAtomic: NewPaddedAtomicI64(LIFECYCLE_STARTING)
+			inFlightShards: ShardedCounter.New()
+			reqTotalShards: ShardedCounter.New()
+			reqSyncedTotal: 0
+			metrics: reg
+			reqCounter: reqCounter
+			inFlightGauge: inFlightGauge
+		}
+		.Ok(ArborApp{ state: st; lock: tcore.NewArborLock() })
+	}
+
+	/// Lock-free load of the current immutable `ArborRouteSnapshot` (1 atomic acquire load on steady state).
+	fun LoadRouteSnapshot(self) -> ^ArborRouteSnapshot {
+		let idx = (*(*self.state).activeSnapIdx).val.Load()
+		if idx >= 0 {
+			if let .Some(snap) = (*self.state).snapSlots[idx] {
+				return snap
+			}
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let curIdx = (*(*self.state).activeSnapIdx).val.Load()
+		if curIdx >= 0 {
+			if let .Some(snap) = (*self.state).snapSlots[curIdx] {
+				tcore.UnlockArbor(lock)
+				return snap
+			}
+		}
+		let snap = PublishSnapshotLocked(self.state)
+		tcore.UnlockArbor(lock)
+		snap
+	}
+
+	/// Mounts a 5-layer hardened `/_install` wizard (`arbor.install.InstallWizard`) on this `ArborApp`.
+	pub fun MountInstallWizard(self, wizard: dyn InstallRouteHandler) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).installWizard = .Some(wizard)
+		RefreshSnapshotAfterMutationLocked(self.state)
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Returns `true` if a mounted `InstallWizard` is locked/installed (or `true` when no wizard is mounted).
+	pub fun IsInstalled(self) -> Bool {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let wizOpt = (*self.state).installWizard
+		tcore.UnlockArbor(lock)
+		match wizOpt {
+			.Some(w) => w.IsInstalled()
+			.None => true
+		}
+	}
+
+	/// Returns the `install.lock` status label (`"locked"`, `"unlocked"`, `"tampered"`, or `"disabled"`).
+	pub fun InstallLockStatusSummary(self) -> String {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let wizOpt = (*self.state).installWizard
+		tcore.UnlockArbor(lock)
+		match wizOpt {
+			.Some(w) => w.LockStatusLabel()
+			.None => "disabled"
+		}
+	}
+
+	/// Configures interactive `/_docs` visibility and production admin-auth guardrails.
+	pub fun ConfigureApiDocs(self, docsCfg: ApiDocsConfig) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).apiDocsConfig = docsCfg
+		RefreshSnapshotAfterMutationLocked(self.state)
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Registers a named DTO/payload schema into OpenAPI 3.1 `components.schemas` and `/_docs`.
+	pub fun RegisterSchema(self, schema: ApiSchemaSpec) -> Unit ! tcore.ArborError {
+		if schema.name.Trim().Len() == 0 {
+			return .Err(tcore.ArborError.InvalidConfig("EMPTY_SCHEMA_NAME", "arbor: schema name must not be empty"))
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).schemas.Len() {
+			if (*self.state).schemas[i].name == schema.name {
+				(*self.state).schemas.Set(i, schema)
+				return .Ok(.())
+			}
+			i += 1
+		}
+		(*self.state).schemas.Push(schema)
+		.Ok(.())
+	}
+
+	/// Registers or overrides an API error code in the OpenAPI & `/_docs` RFC 9457 error catalog.
+	pub fun RegisterErrorCode(self, spec: ErrorCodeSpec) -> Unit ! tcore.ArborError {
+		if spec.code.Trim().Len() == 0 {
+			return .Err(tcore.ArborError.InvalidConfig("EMPTY_ERROR_CODE", "arbor: error code must not be empty"))
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).errorCodes.Len() {
+			if (*self.state).errorCodes[i].code == spec.code {
+				(*self.state).errorCodes.Set(i, spec)
+				return .Ok(.())
+			}
+			i += 1
+		}
+		(*self.state).errorCodes.Push(spec)
+		.Ok(.())
+	}
+
+	/// Returns a snapshot copy of all registered OpenAPI schemas.
+	pub fun Schemas(self) -> List[ApiSchemaSpec] {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let out = List[ApiSchemaSpec].WithCapacity((*self.state).schemas.Len())
+		var i: I64 = 0
+		for i < (*self.state).schemas.Len() {
+			out.Push((*self.state).schemas[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Returns a snapshot copy of all registered API error code descriptors.
+	pub fun ErrorCodes(self) -> List[ErrorCodeSpec] {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let out = List[ErrorCodeSpec].WithCapacity((*self.state).errorCodes.Len())
+		var i: I64 = 0
+		for i < (*self.state).errorCodes.Len() {
+			out.Push((*self.state).errorCodes[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Transitions lifecycle state to `Ready` (enabling `200 OK` on `/readyz`) and freezes the
+	/// current route table into a lock-free immutable snapshot for zero-lock request dispatch.
+	pub fun MarkReady(self) {
+		if (*(*self.state).activeSnapIdx).val.Load() < 0 {
+			let lock = self.lock
+			tcore.LockArbor(lock)
+			if (*(*self.state).activeSnapIdx).val.Load() < 0 {
+				_ = PublishSnapshotLocked(self.state)
+			}
+			tcore.UnlockArbor(lock)
+		}
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_READY)
+	}
+
+	/// Transitions lifecycle state to `Draining` (`/readyz` immediately flips to `503 Service Unavailable`).
+	pub fun BeginShutdown(self) -> I64 {
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_DRAINING)
+		(*self.state).inFlightShards.Load()
+	}
+
+	/// Marks lifecycle state `Stopped` once all in-flight work has drained.
+	pub fun MarkStopped(self) {
+		(*(*self.state).lifecycleAtomic).val.Store(LIFECYCLE_STOPPED)
+	}
+
+	/// Returns the current lifecycle state (lock-free atomic load).
+	pub fun Lifecycle(self) -> LifecycleState {
+		CodeToLifecycle((*(*self.state).lifecycleAtomic).val.Load())
+	}
+
+	/// Returns the current number of active in-flight requests (lock-free sharded load).
+	pub fun InFlightCount(self) -> I64 {
+		(*self.state).inFlightShards.Load()
+	}
+
+	/// Appends an explicit global cross-cutting middleware executed in onion order (outermost first)
+	/// around every matched route handler. Zero overhead when no global middlewares are registered.
+	pub fun Use(self, mw: ArborMiddleware) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		EnsureWritableRouteState(self.state)
+		(*self.state).globalMiddlewares.Push(mw)
+		RefreshSnapshotAfterMutationLocked(self.state)
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Attaches optional `PolicyEngine` and tamper-evident `AuditSink` governance used by
+	/// single-port WebSocket (`Ws`), MCP (`MountMcp`), and `/_admin/hot` endpoints.
+	pub fun ConfigureGovernance(self, policy: ?tsec.PolicyEngine, audit: ?dyn tsec.AuditSink) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).policyEngine = policy
+		(*self.state).auditSink = audit
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Returns the configured `PolicyEngine`, if attached via `ConfigureGovernance`.
+	pub fun GovernancePolicy(self) -> ?tsec.PolicyEngine {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let p = (*self.state).policyEngine
+		tcore.UnlockArbor(lock)
+		p
+	}
+
+	/// Returns the configured `AuditSink`, if attached via `ConfigureGovernance`.
+	pub fun GovernanceAudit(self) -> ?dyn tsec.AuditSink {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let a = (*self.state).auditSink
+		tcore.UnlockArbor(lock)
+		a
+	}
+
+	/// Mounts a compile-time `@Embed` `core.embed.Fs` directory bundle under `urlPrefix`
+	/// (zero disk I/O, deterministic `ETag` / `304 Not Modified`, MIME detection, optional SPA fallback).
+	pub fun RegisterEmbeddedDir(
+		self,
+		urlPrefix: String,
+		fs: embed.Fs,
+		opts: EmbeddedMountOptions,
+	) -> Unit ! tcore.ArborError {
+		let bundle = EmbeddedBundle.FromEmbedFs(fs, opts.stripPrefix)
+		self.RegisterEmbeddedBundle(urlPrefix, bundle, opts)
+	}
+
+	/// Mounts an in-memory `EmbeddedBundle` under `urlPrefix` (e.g. `"/ui"`).
+	pub fun RegisterEmbeddedBundle(
+		self,
+		urlPrefix: String,
+		bundle: EmbeddedBundle,
+		opts: EmbeddedMountOptions,
+	) -> Unit ! tcore.ArborError {
+		var p = urlPrefix.Trim()
+		if !p.StartsWith("/") || p == "/" {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_EMBEDDED_PREFIX",
+				"arbor: embedded urlPrefix must start with '/' and not be root '/' (e.g. '/ui')",
+			))
+		}
+		for p.Len() > 1 && p.EndsWith("/") {
+			p = p.Slice(0, p.Len() - 1)
+		}
+		if p == "/_install" || p == "/_docs" || p == "/healthz" || p == "/readyz" || p == "/metrics" {
+			return .Err(tcore.ArborError.Conflict(
+				"EMBEDDED_PREFIX_RESERVED",
+				"arbor: embedded urlPrefix collides with built-in operational endpoint: " + p,
+			))
+		}
+		if opts.cacheControl.Len() > 0 && !IsSafeResponseHeaderValue(opts.cacheControl) {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_CACHE_CONTROL",
+				"arbor: invalid Cache-Control header value for embedded mount",
+			))
+		}
+		if opts.indexCacheControl.Len() > 0 && !IsSafeResponseHeaderValue(opts.indexCacheControl) {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_CACHE_CONTROL",
+				"arbor: invalid index Cache-Control header value for embedded mount",
+			))
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).embeddedDirs.Len() {
+			if (*self.state).embeddedDirs[i].prefix == p {
+				return .Err(tcore.ArborError.Conflict(
+					"DUPLICATE_EMBEDDED_MOUNT",
+					"arbor: embedded directory already mounted at " + p,
+				))
+			}
+			i += 1
+		}
+		EnsureWritableRouteState(self.state)
+		(*self.state).embeddedDirs.Push(EmbeddedDirMount{
+			prefix: p
+			prefixSlash: p + "/"
+			bundle: bundle
+			opts: opts
+		})
+		RefreshSnapshotAfterMutationLocked(self.state)
+		.Ok(.())
+	}
+
+	/// Registers a single-port RFC 6455 WebSocket endpoint with explicit fail-closed `EndpointAuthMode` (`ARBOR001`).
+	pub fun Ws(self, path: String, authMode: EndpointAuthMode, handler: WsHandler) -> Unit ! tcore.ArborError {
+		self.WsWithOptions(path, authMode, WsRouteOptions.Default(), handler)
+	}
+
+	/// Registers an explicitly public single-port WebSocket endpoint with mandatory audit `publicReason` (`ARBOR001`).
+	pub fun WsPublic(self, path: String, publicReason: String, handler: WsHandler) -> Unit ! tcore.ArborError {
+		self.WsWithOptions(path, EndpointAuthMode.Public(publicReason), WsRouteOptions.Default(), handler)
+	}
+
+	/// Registers a single-port WebSocket endpoint with custom subprotocol, Origin allowlist, and frame cap (`ARBOR001`).
+	pub fun WsWithOptions(
+		self,
+		path: String,
+		authMode: EndpointAuthMode,
+		opts: WsRouteOptions,
+		handler: WsHandler,
+	) -> Unit ! tcore.ArborError {
+		let p = path.Trim()
+		if !p.StartsWith("/") {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_WS_ROUTE", "arbor: WebSocket path must start with '/'"))
+		}
+		try ValidateEndpointAuthMode("WebSocket", p, authMode)
+		let compiledDyn = try CompileDynamicRoutePattern(p)
+		let cap = if opts.maxFrameBytes > 0 && opts.maxFrameBytes <= 4194304 {
+			opts.maxFrameBytes
+		} else {
+			DEFAULT_ARBOR_WS_MAX_FRAME_BYTES
+		}
+		let isPublic = match authMode {
+			.Public(_) => true
+			_ => false
+		}
+		let pubReason = match authMode {
+			.Public(r) => r.Trim()
+			_ => ""
+		}
+		let polName = match authMode {
+			.Policy(n) => n.Trim()
+			.Authenticated => "authenticated"
+			.Public(_) => ""
+		}
+		let modName = if opts.moduleName.Trim().Len() > 0 {
+			opts.moduleName.Trim()
+		} else {
+			"ws"
+		}
+		let entry = RegisteredWsRoute{
+			meta: WsRouteMeta{
+				path: p
+				moduleName: modName
+				subprotocol: opts.subprotocol.Trim()
+				maxFrameBytes: cap
+				isPublic: isPublic
+				policyName: polName
+				publicReason: pubReason
+			}
+			authMode: authMode
+			allowedOrigins: opts.allowedOrigins
+			handler: handler
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).wsRoutes.Len() {
+			if (*self.state).wsRoutes[i].meta.path == p {
+				return .Err(tcore.ArborError.Conflict("DUPLICATE_WS_ROUTE", "arbor: duplicate WebSocket route " + p))
+			}
+			i += 1
+		}
+		if compiledDyn.IsNone() {
+			(*self.state).wsStaticMap.Set(p, entry)
+		}
+		(*self.state).wsRoutes.Push(entry)
+		.Ok(.())
+	}
+}

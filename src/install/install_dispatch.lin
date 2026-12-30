@@ -1,0 +1,545 @@
+//! `InstallWizard` constructor, HTTP dispatch, session/CSRF verification, and `InstallRouteHandler` impl.
+
+import arbor.core as tcore
+import arbor.security as tsec
+import arbor.web as tweb
+import std.crypto
+import std.json
+import std.rand
+import std.strings
+import std.time
+
+def InstallWizard {
+	/// Constructs a new `InstallWizard` with a pluggable `InstallLockStore` and `InstallDbAdapter`.
+	pub fun New(
+		cfg: InstallWizardConfig,
+		lockStore: dyn InstallLockStore,
+		dbAdapter: dyn InstallDbAdapter,
+	) -> InstallWizard ! tcore.ArborError {
+		_ = try ValidateExternalFilePath(cfg.configOutputPath, "arbor.toml")
+		let maxFail = if cfg.maxTokenFailures > 0 {
+			cfg.maxTokenFailures
+		} else {
+			DEFAULT_INSTALL_MAX_TOKEN_FAILURES
+		}
+		let effCfg = InstallWizardConfig{
+			appName: if cfg.appName.Trim().Len() > 0 {
+				cfg.appName.Trim()
+			} else {
+				"arbor-app"
+			}
+			version: if cfg.version.Trim().Len() > 0 {
+				cfg.version.Trim()
+			} else {
+				tcore.VERSION
+			}
+			env: cfg.env
+			bootstrapToken: cfg.bootstrapToken.Trim()
+			lockSigningKey: cfg.lockSigningKey.Trim()
+			configOutputPath: cfg.configOutputPath.Trim()
+			configWriter: cfg.configWriter
+			auditSink: cfg.auditSink
+			maxTokenFailures: maxFail
+			passwordPolicy: cfg.passwordPolicy
+			cookieSecure: cfg.cookieSecure
+		}
+
+		// Resolve HMAC-SHA256 key for install.lock:
+		// 1. Explicit lockSigningKey (>= 16 bytes)
+		// 2. Env ARBOR_INSTALL_LOCK_KEY (>= 16 bytes)
+		// 3. In Prod -> fail-closed (never fall back to static or ephemeral key!)
+		// 4. In non-Prod -> fresh 256-bit CSPRNG ephemeral key (zero hardcoded static strings)
+		let keyBytes = List[U8].WithCapacity(32)
+		if effCfg.lockSigningKey.Len() > 0 {
+			if effCfg.lockSigningKey.Bytes().Len() < 16 {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"WEAK_INSTALL_LOCK_KEY",
+					"arbor: InstallWizard lockSigningKey must be >= 16 bytes",
+				))
+			}
+			let keyArr = hash.Sha256(effCfg.lockSigningKey.Bytes())
+			var ki: I64 = 0
+			for ki < 32 {
+				keyBytes.Push(keyArr[ki])
+				ki += 1
+			}
+		} else {
+			match LookupInstallLockKeyEnv() {
+				.Some(envKey) => {
+					if envKey.Bytes().Len() < 16 {
+						return .Err(tcore.ArborError.InvalidConfig(
+							"WEAK_INSTALL_LOCK_KEY",
+							"arbor: ARBOR_INSTALL_LOCK_KEY must be >= 16 bytes",
+						))
+					}
+					let keyArr = hash.Sha256(envKey.Bytes())
+					var ki: I64 = 0
+					for ki < 32 {
+						keyBytes.Push(keyArr[ki])
+						ki += 1
+					}
+				}
+				.None => {
+					if effCfg.env == tcore.AppEnv.Prod {
+						return .Err(tcore.ArborError.InvalidConfig(
+							"MISSING_INSTALL_LOCK_KEY",
+							"arbor: production InstallWizard requires ARBOR_INSTALL_LOCK_KEY or lockSigningKey (>= 16 bytes)",
+						))
+					}
+					let rndKey = match rand.Bytes(32) {
+						.Ok(bs) => bs
+						.Err(e) => {
+							return .Err(tcore.ArborError.Crypto(
+								"CSPRNG_FAILED",
+								"arbor: install.lock ephemeral key CSPRNG failed: " + e.ToString(),
+							))
+						}
+					}
+					var ki: I64 = 0
+					for ki < 32 {
+						keyBytes.Push(rndKey[ki])
+						ki += 1
+					}
+					tcore.ZeroizeBytes(rndKey)
+				}
+			}
+		}
+
+		let initialToken = if effCfg.bootstrapToken.Len() > 0 {
+			effCfg.bootstrapToken
+		} else {
+			match LookupInstallTokenEnv() {
+				.Some(envTok) => envTok
+				.None => try GenerateInstallBootstrapToken()
+			}
+		}
+
+		// Determine if already locked on startup.
+		var alreadyInstalled = false
+		if let .Ok(.Some(existingRaw)) = lockStore.Read() {
+			if let .Ok(_) = VerifyInstallLock(existingRaw, keyBytes.AsSlice()) {
+				alreadyInstalled = true
+			}
+		}
+
+		let st = box InstallWizardState{
+			cfg: effCfg
+			lockStore: lockStore
+			dbAdapter: dbAdapter
+			lockKeyBytes: keyBytes
+			bootstrapToken: if alreadyInstalled { "" } else { initialToken }
+			failedTokenAttempts: 0
+			tokenLocked: false
+			installed: alreadyInstalled
+			sessions: Map[String, InstallSession].New()
+			dbTested: false
+			testedDriver: .LinDb
+			testedDbUrl: ""
+			configured: .None
+			migrationReport: .None
+			writtenToml: ""
+		}
+		.Ok(InstallWizard{ state: st; lock: tcore.NewArborLock() })
+	}
+
+	/// Returns the active one-time bootstrap token while uninstalled (empty string once locked).
+	pub fun BootstrapToken(self) -> String {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let t = if (*self.state).installed {
+			""
+		} else {
+			(*self.state).bootstrapToken
+		}
+		tcore.UnlockArbor(lock)
+		t
+	}
+
+	/// Returns `true` if the bootstrap token has been locked out after repeated failures.
+	pub fun IsTokenLocked(self) -> Bool {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let locked = (*self.state).tokenLocked
+		tcore.UnlockArbor(lock)
+		locked
+	}
+
+	/// Returns the last generated external `arbor.toml` text (for inspection/tests).
+	pub fun WrittenToml(self) -> String {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let s = (*self.state).writtenToml
+		tcore.UnlockArbor(lock)
+		s
+	}
+
+	/// Verifies the current external `install.lock` state (Unlocked / Locked / Tampered).
+	pub fun LockStatus(self) -> InstallLockStatus {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let store = (*self.state).lockStore
+		let keySlice = tcore.CloneSlice((*self.state).lockKeyBytes.AsSlice())
+		let memInstalled = (*self.state).installed
+		tcore.UnlockArbor(lock)
+
+		match store.Read() {
+			.Err(e) => InstallLockStatus.Tampered(e.message)
+			.Ok(.None) => {
+				if memInstalled {
+					// Installed in memory but lock file disappeared -> fail closed!
+					InstallLockStatus.Tampered("arbor: install.lock missing after installation completed")
+				} else {
+					InstallLockStatus.Unlocked
+				}
+			}
+			.Ok(.Some(raw)) => {
+				match VerifyInstallLock(raw, keySlice.AsSlice()) {
+					.Ok(rec) => InstallLockStatus.Locked(rec)
+					.Err(e) => InstallLockStatus.Tampered(e.message)
+				}
+			}
+		}
+	}
+
+	/// Dispatches any `/_install` or `/_install/*` request through all 5 defense layers.
+	pub fun Dispatch(
+		self,
+		ctx: dyn tcore.RequestContext,
+		method: String,
+		path: String,
+		body: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		// Layer 2: Permanent 404 fuse once locked, and fail-closed on tampered install.lock!
+		match self.LockStatus() {
+			.Locked(_) => {
+				return tweb.ProblemResponse(
+					tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+					path,
+					ctx.TraceId(),
+					prodMode,
+				)
+			}
+			.Tampered(reason) => {
+				return tweb.ProblemResponse(
+					tcore.ArborError.New(.AuditTampered, "INSTALL_LOCK_TAMPERED", reason),
+					path,
+					ctx.TraceId(),
+					prodMode,
+				)
+			}
+			.Unlocked => {}
+		}
+
+		// Layer 3: Per-response CSPRNG CSP nonce (fail-closed 500 on CSPRNG error).
+		let cspNonce = match tweb.GenerateCspNonce() {
+			.Ok(n) => n
+			.Err(e) => return tweb.ProblemResponse(e, path, ctx.TraceId(), prodMode)
+		}
+		let m = method.ToAsciiUpper()
+
+		if m == "GET" && (path == "/_install" || path == "/_install/") {
+			return self.HandleGetIndex(ctx, cspNonce, prodMode)
+		}
+		if m != "POST" {
+			return tweb.ProblemResponse(
+				tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+				path,
+				ctx.TraceId(),
+				prodMode,
+			)
+		}
+
+		// Parse optional JSON body cleanly.
+		let parsedOpt: ?json.Value = if body.Trim().Len() > 0 {
+			match json.Parse(body) {
+				.Ok(v) => .Some(v)
+				.Err(_) => {
+					return self.InstallErrorResponse(
+						tcore.ArborError.BadRequest("INVALID_JSON", "arbor: install request body must be valid JSON"),
+						path,
+						ctx.TraceId(),
+						cspNonce,
+						prodMode,
+					)
+				}
+			}
+		} else {
+			.None
+		}
+
+		// Layer 3 + Layer 1: Constant-time CSRF + Bootstrap Token (5-fail lockout).
+		if let .Err(e) = self.VerifyCsrfAndToken(ctx, parsedOpt) {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+
+		if path == "/_install/check" {
+			return self.HandleStepCheck(cspNonce, prodMode)
+		}
+		if path == "/_install/test-db" {
+			return self.HandleStepTestDb(ctx, parsedOpt, path, cspNonce, prodMode)
+		}
+		if path == "/_install/configure" {
+			return self.HandleStepConfigure(ctx, parsedOpt, path, cspNonce, prodMode)
+		}
+		if path == "/_install/migrate" {
+			return self.HandleStepMigrate(ctx, path, cspNonce, prodMode)
+		}
+		if path == "/_install/finish" {
+			return self.HandleStepFinish(ctx, path, cspNonce, prodMode)
+		}
+
+		tweb.ProblemResponse(
+			tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"),
+			path,
+			ctx.TraceId(),
+			prodMode,
+		)
+	}
+
+	fun InstallSecurityHeaders(self, cspNonce: String, prodMode: Bool) -> Map[String, String] {
+		let hdrs = tweb.DefaultSecurityHeaders(cspNonce, prodMode)
+		hdrs.Set("Cache-Control", "no-store")
+		hdrs.Set("Referrer-Policy", "no-referrer")
+		hdrs.Set("X-Frame-Options", "DENY")
+		hdrs
+	}
+
+	fun InstallJsonResponse(self, status: I64, body: String, cspNonce: String, prodMode: Bool) -> tweb.ArborResponse {
+		tweb.ArborResponse{
+			status: status
+			contentType: "application/json; charset=utf-8"
+			headers: self.InstallSecurityHeaders(cspNonce, prodMode)
+			body: body
+		}
+	}
+
+	fun InstallErrorResponse(
+		self,
+		err: tcore.ArborError,
+		path: String,
+		traceId: String,
+		cspNonce: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		let pd = err.ToProblemDetail(path, traceId, prodMode)
+		let hdrs = self.InstallSecurityHeaders(cspNonce, prodMode)
+		if err.retryAfterSec > 0 {
+			hdrs.Set("Retry-After", err.retryAfterSec.ToString())
+		}
+		tweb.ArborResponse{
+			status: pd.status
+			contentType: tcore.PROBLEM_JSON_CONTENT_TYPE
+			headers: hdrs
+			body: pd.ToJson()
+		}
+	}
+
+	fun IssueInstallSession(self) -> InstallSession ! tcore.ArborError {
+		let sidRnd = match rand.Bytes(16) {
+			.Ok(bs) => bs
+			.Err(e) => return .Err(tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()))
+		}
+		let csrfRnd = match rand.Bytes(16) {
+			.Ok(bs) => bs
+			.Err(e) => {
+				tcore.ZeroizeBytes(sidRnd)
+				return .Err(tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()))
+			}
+		}
+		let sid = tcore.HexEncode(sidRnd.AsSlice())
+		let csrf = tcore.HexEncode(csrfRnd.AsSlice())
+		tcore.ZeroizeBytes(sidRnd)
+		tcore.ZeroizeBytes(csrfRnd)
+		let sess = InstallSession{
+			sid: sid
+			csrfToken: csrf
+			tokenVerified: false
+			createdAtMs: time.SystemTime.Now().UnixMillis()
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		if (*self.state).sessions.Len() >= 64 {
+			(*self.state).sessions.Clear()
+		}
+		(*self.state).sessions.Set(sid, sess)
+		tcore.UnlockArbor(lock)
+		.Ok(sess)
+	}
+
+	fun HandleGetIndex(self, ctx: dyn tcore.RequestContext, cspNonce: String, prodMode: Bool) -> tweb.ArborResponse {
+		let sess = match self.IssueInstallSession() {
+			.Ok(s) => s
+			.Err(e) => return self.InstallErrorResponse(e, "/_install", ctx.TraceId(), cspNonce, prodMode)
+		}
+		let hdrs = self.InstallSecurityHeaders(cspNonce, prodMode)
+		let cookieSecure = (*self.state).cfg.cookieSecure || prodMode
+		let sidCookie = FormatInstallCookie(INSTALL_SESSION_COOKIE, sess.sid, cookieSecure, true)
+		hdrs.Set("Set-Cookie", sidCookie)
+		hdrs.Set("X-Install-CSRF", sess.csrfToken)
+
+		let accept = (ctx.Header("Accept") ?? "").ToAsciiLower()
+		if accept.Contains("application/json") {
+			let sb = StringBuilder.WithCapacity(256)
+			sb.Append(#"{"status":"ready_to_install","version":"#)
+			tcore.AppendJsonQuoted(sb, (*self.state).cfg.version)
+			sb.Append(#","app_name":"#)
+			tcore.AppendJsonQuoted(sb, (*self.state).cfg.appName)
+			sb.Append(#","csrf_token":"#)
+			tcore.AppendJsonQuoted(sb, sess.csrfToken)
+			sb.Append(#","session_cookie":"#)
+			tcore.AppendJsonQuoted(sb, INSTALL_SESSION_COOKIE + "=" + sess.sid)
+			sb.Append(#","steps":["check","test-db","configure","migrate","finish"]}"#)
+			return tweb.ArborResponse{
+				status: 200
+				contentType: "application/json; charset=utf-8"
+				headers: hdrs
+				body: sb.Build()
+			}
+		}
+
+		let html = RenderInstallWizardHtml(
+			(*self.state).cfg.appName,
+			(*self.state).cfg.version,
+			sess.csrfToken,
+			cspNonce,
+		)
+		tweb.ArborResponse{
+			status: 200
+			contentType: "text/html; charset=utf-8"
+			headers: hdrs
+			body: html
+		}
+	}
+
+	fun VerifyCsrfAndToken(self, ctx: dyn tcore.RequestContext, bodyJson: ?json.Value) -> Unit ! tcore.ArborError {
+		// Reject cross-site browser requests unconditionally.
+		if let .Some(site) = ctx.Header("Sec-Fetch-Site") {
+			if site.Trim().ToAsciiLower() == "cross-site" {
+				return .Err(tcore.ArborError.Forbidden("CSRF_CROSS_SITE", "arbor: cross-site install request blocked"))
+			}
+		}
+
+		let cookieHdr = ctx.Header("Cookie") ?? ""
+		let sidOpt = ExtractCookieFromRaw(cookieHdr, INSTALL_SESSION_COOKIE)
+		let sid = match sidOpt {
+			.Some(s) => s
+			.None => return .Err(tcore.ArborError.Forbidden(
+				"INSTALL_SESSION_REQUIRED",
+				"arbor: missing arbor_install_sid session cookie; visit GET /_install first",
+			))
+		}
+
+		var submittedCsrf = (ctx.Header("X-CSRF-Token") ?? "").Trim()
+		if submittedCsrf.Len() == 0 {
+			if let .Some(v) = bodyJson {
+				if let .Some(.Str(c)) = v.Get("csrf_token") {
+					submittedCsrf = c.Trim()
+				}
+			}
+		}
+		if submittedCsrf.Len() < 16 {
+			return .Err(tcore.ArborError.Forbidden("CSRF_MISSING", "arbor: missing X-CSRF-Token"))
+		}
+
+		var submittedToken = (ctx.Header("X-Install-Token") ?? "").Trim()
+		if submittedToken.Len() == 0 {
+			if let .Some(v) = bodyJson {
+				if let .Some(.Str(t)) = v.Get("bootstrap_token") {
+					submittedToken = t.Trim()
+				}
+			}
+		}
+
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		if (*self.state).installed {
+			return .Err(tcore.ArborError.NotFound("ROUTE_NOT_FOUND", "arbor: route not found"))
+		}
+		let sess = match (*self.state).sessions.Get(sid) {
+			.Some(s) => s
+			.None => return .Err(tcore.ArborError.Forbidden("INSTALL_SESSION_INVALID", "arbor: invalid or expired install session"))
+		}
+		if !tcore.ConstantTimeStrEq(submittedCsrf, sess.csrfToken) {
+			return .Err(tcore.ArborError.Forbidden("CSRF_MISMATCH", "arbor: install CSRF token verification failed"))
+		}
+		if (*self.state).tokenLocked {
+			return .Err(tcore.ArborError.New(
+				.TooManyRequests,
+				"INSTALL_TOKEN_LOCKED",
+				"arbor: installation locked after repeated invalid bootstrap token attempts",
+			))
+		}
+		if submittedToken.Len() > 0 {
+			if !tcore.ConstantTimeStrEq(submittedToken, (*self.state).bootstrapToken) {
+				(*self.state).failedTokenAttempts += 1
+				if (*self.state).failedTokenAttempts >= (*self.state).cfg.maxTokenFailures {
+					(*self.state).tokenLocked = true
+					return .Err(tcore.ArborError.New(.TooManyRequests, "INSTALL_TOKEN_LOCKED", "arbor: installation locked after " +
+						(*self.state).cfg.maxTokenFailures.ToString() +
+						" failed bootstrap token attempts"))
+				}
+				return .Err(tcore.ArborError.Unauthorized("INVALID_INSTALL_TOKEN", "arbor: invalid bootstrap token"))
+			}
+			(*self.state).failedTokenAttempts = 0
+			(*self.state).sessions.Set(sid, InstallSession{
+				sid: sess.sid
+				csrfToken: sess.csrfToken
+				tokenVerified: true
+				createdAtMs: sess.createdAtMs
+			})
+			return .Ok(.())
+		}
+		if !sess.tokenVerified {
+			return .Err(tcore.ArborError.Unauthorized(
+				"INSTALL_TOKEN_REQUIRED",
+				"arbor: X-Install-Token or bootstrap_token required",
+			))
+		}
+		.Ok(.())
+	}
+
+	fun HandleStepCheck(self, cspNonce: String, prodMode: Bool) -> tweb.ArborResponse {
+		let hasFs = InstallHostHasFs()
+		let csprngOk = match tweb.GenerateCspNonce() {
+			.Ok(_) => true
+			.Err(_) => false
+		}
+		let sb = StringBuilder.WithCapacity(384)
+		sb.Append(#"{"step":"check","ok":true,"checks":[{"name":"csprng","status":"#)
+		sb.Append(if csprngOk { #""pass""# } else { #""fail""# })
+		sb.Append(#"},{"name":"install_lock","status":"unlocked"},{"name":"filesystem","status":"#)
+		sb.Append(if hasFs { #""pass""# } else { #""memory_mode""# })
+		sb.Append(#"},{"name":"external_config_target","status":"pass","path":"#)
+		tcore.AppendJsonQuoted(sb, (*self.state).cfg.configOutputPath)
+		sb.Append("}]}")
+		self.InstallJsonResponse(200, sb.Build(), cspNonce, prodMode)
+	}
+}
+
+def InstallWizard: tweb.InstallRouteHandler {
+	pub fun DispatchInstall(
+		self,
+		ctx: dyn tcore.RequestContext,
+		method: String,
+		path: String,
+		body: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		self.Dispatch(ctx, method, path, body, prodMode)
+	}
+
+	pub fun IsInstalled(self) -> Bool {
+		match self.LockStatus() {
+			.Locked(_) => true
+			_ => false
+		}
+	}
+
+	pub fun LockStatusLabel(self) -> String {
+		self.LockStatus().Label()
+	}
+}

@@ -1,0 +1,284 @@
+//! `RequestContext` trait, URL query parser, and thread-safe `ArborRequestContext`.
+
+import std.strings
+import std.time
+import uuid
+
+/// All receivers use `self` so `dyn RequestContext` dispatch is safe across goroutines.
+pub trait RequestContext {
+	pub fun TraceId(self) -> String
+	pub fun TenantId(self) -> String
+	pub fun ClientIp(self) -> String
+	pub fun Actor(self) -> ?Principal
+	pub fun RemainingBudget(self) -> time.Duration
+	pub fun IsCanceled(self) -> Bool
+	pub fun Header(self, name: String) -> ?String
+	pub fun ClientMeta(self) -> ClientMeta
+	/// Returns a matched route path parameter (e.g. `"/users/:id"` -> `ctx.Param("id")`), or `.None`.
+	pub fun Param(self, name: String) -> ?String
+	/// Returns a matched route path parameter or `fallback` when absent or empty.
+	pub fun ParamOr(self, name: String, fallback: String) -> String
+	/// Returns a URL query parameter (e.g. `"?page=2"` -> `ctx.Query("page")`), or `.None`.
+	pub fun Query(self, name: String) -> ?String
+	/// Returns a URL query parameter or `fallback` when absent or empty.
+	pub fun QueryOr(self, name: String, fallback: String) -> String
+}
+
+/// Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
+pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String {
+	let bs = raw.Bytes()
+	let n = bs.Len()
+	var needsDecode = false
+	var scan: I64 = 0
+	for scan < n {
+		let b = bs[scan]
+		if b == b'%' || (plusAsSpace && b == b'+') {
+			needsDecode = true
+			break
+		}
+		scan += 1
+	}
+	if !needsDecode {
+		return raw
+	}
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if plusAsSpace && b == b'+' {
+			out.Push(b' ')
+			i += 1
+		} else if b == b'%' && i + 2 < n {
+			let hi = HexNibble(bs[i + 1])
+			let lo = HexNibble(bs[i + 2])
+			if hi >= 0 && lo >= 0 {
+				out.Push(((hi << 4) | lo) as U8)
+				i += 3
+			} else {
+				out.Push(b)
+				i += 1
+			}
+		} else {
+			out.Push(b)
+			i += 1
+		}
+	}
+	String.FromBytes(out.AsSlice())
+}
+
+/// Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
+pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String, String] {
+	let out = Map[String, String].New()
+	if rawQuery.Len() == 0 {
+		return out
+	}
+	let parts = rawQuery.Split("&")
+	var i: I64 = 0
+	for i < parts.Len() {
+		let item = parts[i]
+		if item.Len() > 0 {
+			let eq = FindByteIndex(item, b'=')
+			if eq > 0 {
+				let k = DecodeQueryComponent(item.Slice(0, eq), true)
+				let v = DecodeQueryComponent(item.Slice(eq + 1, item.Len()), true)
+				if k.Len() > 0 {
+					out.Set(k, v)
+				}
+			} else if eq < 0 {
+				let k = DecodeQueryComponent(item, true)
+				if k.Len() > 0 {
+					out.Set(k, "")
+				}
+			}
+		}
+		i += 1
+	}
+	out
+}
+
+struct RequestContextState {
+	traceId: String
+	tenantId: String
+	clientIp: String
+	actor: ?Principal
+	clientMeta: ClientMeta
+	headers: Map[String, String]
+	params: ?Map[String, String]
+	queryParams: ?Map[String, String]
+	startedAt: time.Instant
+	budget: time.Duration
+	canceled: Bool
+}
+
+/// Thread-safe concrete `RequestContext` backed by RFC 9562 UUIDv7 trace IDs and monotonic deadlines.
+pub struct ArborRequestContext {
+	state: ^RequestContextState
+	lock: ArborLock
+}
+
+def ArborRequestContext {
+	/// Creates a new request context with a freshly generated RFC 9562 UUIDv7 trace ID and timeout budget.
+	pub fun New(
+		peerIp: String,
+		headers: Map[String, String],
+		proxyResolver: TrustedProxyResolver,
+		budget: time.Duration,
+	) -> ArborRequestContext {
+		let incomingTrace = LookupHeaderCI(headers, "X-Trace-Id") ?? ""
+		let traceId = if incomingTrace.Len() >= 8 && incomingTrace.Len() <= 64 {
+			SanitizeHeaderToken(incomingTrace, 64)
+		} else {
+			uuid.NewV7().ToString()
+		}
+		let xff = LookupHeaderCI(headers, "X-Forwarded-For")
+		let clientIp = proxyResolver.ResolveClientIp(peerIp, xff)
+		let meta = ClientMeta.FromHeaders(headers)
+		let st = box RequestContextState{
+			traceId: traceId
+			tenantId: ""
+			clientIp: clientIp
+			actor: .None
+			clientMeta: meta
+			headers: headers
+			params: .None
+			queryParams: .None
+			startedAt: time.Instant.Now()
+			budget: budget
+			canceled: false
+		}
+		ArborRequestContext{ state: st; lock: NewArborLock() }
+	}
+
+	/// Attaches matched route path parameters (e.g. from `:id` routes).
+	pub fun SetParams(self, params: Map[String, String]) {
+		let lock = self.lock
+		LockArbor(lock)
+		(*self.state).params = .Some(params)
+		UnlockArbor(lock)
+	}
+
+	/// Attaches parsed URL query parameters.
+	pub fun SetQueryParams(self, queryParams: Map[String, String]) {
+		let lock = self.lock
+		LockArbor(lock)
+		(*self.state).queryParams = .Some(queryParams)
+		UnlockArbor(lock)
+	}
+
+	/// Attaches an authenticated `Principal` and synchronizes `tenantId` from the principal.
+	pub fun SetActor(self, principal: Principal) {
+		let lock = self.lock
+		LockArbor(lock)
+		(*self.state).actor = .Some(principal)
+		if principal.tenantId.Len() > 0 {
+			(*self.state).tenantId = principal.tenantId
+		}
+		UnlockArbor(lock)
+	}
+
+	/// Sets the active tenant ID on this context.
+	pub fun SetTenantId(self, tenantId: String) {
+		let lock = self.lock
+		LockArbor(lock)
+		(*self.state).tenantId = tenantId
+		UnlockArbor(lock)
+	}
+
+	/// Cancels this request context (idempotent).
+	pub fun Cancel(self) {
+		let lock = self.lock
+		LockArbor(lock)
+		(*self.state).canceled = true
+		UnlockArbor(lock)
+	}
+}
+
+def ArborRequestContext: RequestContext {
+	pub fun TraceId(self) -> String {
+		(*self.state).traceId
+	}
+
+	pub fun TenantId(self) -> String {
+		let lock = self.lock
+		LockArbor(lock)
+		let t = (*self.state).tenantId
+		UnlockArbor(lock)
+		t
+	}
+
+	pub fun ClientIp(self) -> String {
+		(*self.state).clientIp
+	}
+
+	pub fun Actor(self) -> ?Principal {
+		let lock = self.lock
+		LockArbor(lock)
+		let a = (*self.state).actor
+		UnlockArbor(lock)
+		a
+	}
+
+	pub fun RemainingBudget(self) -> time.Duration {
+		let elapsed = (*self.state).startedAt.Elapsed()
+		let rem = (*self.state).budget - elapsed
+		if rem.IsNegative() {
+			return time.Duration.Zero()
+		}
+		rem
+	}
+
+	pub fun IsCanceled(self) -> Bool {
+		let lock = self.lock
+		LockArbor(lock)
+		let c = (*self.state).canceled
+		UnlockArbor(lock)
+		if c {
+			return true
+		}
+		self.RemainingBudget().IsZero() && !(*self.state).budget.IsZero()
+	}
+
+	pub fun Header(self, name: String) -> ?String {
+		LookupHeaderCI((*self.state).headers, name)
+	}
+
+	pub fun ClientMeta(self) -> ClientMeta {
+		(*self.state).clientMeta
+	}
+
+	pub fun Param(self, name: String) -> ?String {
+		let lock = self.lock
+		LockArbor(lock)
+		let pOpt = (*self.state).params
+		UnlockArbor(lock)
+		match pOpt {
+			.Some(m) => m.Get(name)
+			.None => .None
+		}
+	}
+
+	pub fun ParamOr(self, name: String, fallback: String) -> String {
+		match self.Param(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
+		}
+	}
+
+	pub fun Query(self, name: String) -> ?String {
+		let lock = self.lock
+		LockArbor(lock)
+		let qOpt = (*self.state).queryParams
+		UnlockArbor(lock)
+		match qOpt {
+			.Some(m) => m.Get(name)
+			.None => .None
+		}
+	}
+
+	pub fun QueryOr(self, name: String, fallback: String) -> String {
+		match self.Query(name) {
+			.Some(v) => if v.Len() > 0 { v } else { fallback }
+			.None => fallback
+		}
+	}
+}

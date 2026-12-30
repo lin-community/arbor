@@ -3,8 +3,8 @@
 
   const I18N = {
     en: {
-      "meta.title": "Arbor · A full-stack web framework for Lin",
-      "meta.desc": "Build a web service with Arbor and Lin. Serve HTTP, WebSocket, SSE and MCP on one port, browse examples and configure your lin.toml.",
+      "meta.title": "Arbor · Full-Stack Web Framework for Lin Programming Language (Lin Lang)",
+      "meta.desc": "Arbor 0.4.3 is a full-stack web framework for the Lin Programming Language (Lin Lang). Serve HTTP, WebSocket, SSE and MCP on one port, embed your SPA into a single native binary, and configure features for lin.toml.",
       "nav.skip": "Skip to content",
       "nav.label": "Main navigation",
       "nav.resources": "Resources",
@@ -91,15 +91,15 @@
       "bench.tab.p16": "Pipelining",
       "bench.tab.rss": "Peak RSS",
       "bench.raw": "Test conditions and raw data",
-      "bench.source": "Arbor 0.4.1 benchmark figures",
+      "bench.source": "Arbor 0.4.3 benchmark figures",
       "bench.chart.p1.title": "Keep-alive throughput · p=1",
       "bench.chart.p1.hint": "Higher is better",
       "bench.chart.p16.title": "Pipelined throughput · p=16",
       "bench.chart.p16.hint": "Higher is better",
       "bench.chart.rss.title": "Peak resident memory · p=1",
       "bench.chart.rss.hint": "Lower is better",
-      "bench.footnote": "Arbor 0.4.1 SmartHttpAdapter serves /healthz (512 B JSON), real registered /ping (486 B), and dynamic /hello/:name (484 B) — all with five security headers — vs 102–141 B /ping references on smart-http 0.1.3, Lin std.http, and Go 1.27.5 net/http.",
-      "bench.sub": "Apple M6, 12 cores, 32 GiB RAM, macOS, Lin 0.22.0-rc.1 (--opt speed), LIN_MAXPROCS=8, -t 4 -c 64. Median of three 2-second runs, 0 errors.",
+      "bench.footnote": "Arbor 0.4.3 SmartHttpAdapter serves /healthz (512 B JSON), real registered /ping (476 B), and dynamic /hello/:name (484 B) — all with five security headers — vs 102–141 B /ping references on smart-http 0.2.0, Lin std.http, and Go 1.27.5 net/http.",
+      "bench.sub": "Apple M6, 12 cores, 32 GiB RAM, macOS, Lin 0.22.0-rc.1 (--opt speed), -t 4 -c 64, 0 errors, 0 reconnects.",
       "bench.col.server": "Stack / endpoint",
       "bench.col.p1": "p=1 RPS",
       "bench.col.p16": "p=16 RPS",
@@ -115,8 +115,10 @@
       "guard.col.rule": "Rule",
       "guard.col.scope": "Scope",
       "guard.col.desc": "Check",
-      "footer.readme": "Guide",
-      "footer.lin": "Lin",
+      "footer.vs": "vs Go / Rust / Spring",
+      "footer.guide": "Quickstart Guide",
+      "footer.readme": "README",
+      "footer.lin": "Lin Lang",
       "footer.packages": "Packages",
       "footer.art": "Artwork source",
       "footer.top": "Back to top",
@@ -126,8 +128,8 @@
       "preset.gov-pqc": "Starter with MLPS3, GM-TLCP and hybrid TLS."
     },
     zh: {
-      "meta.title": "Arbor · Lin 全栈 Web 框架",
-      "meta.desc": "用 Lin 和 Arbor 构建 Web 服务。在同一端口提供 HTTP、WebSocket、SSE 和 MCP，查看代码示例并生成 lin.toml 依赖配置。",
+      "meta.title": "Arbor · Lin 编程语言全栈 Web 框架（Lin Programming Language）",
+      "meta.desc": "Arbor 0.4.3 是面向 Lin 编程语言（Lin Programming Language / Lin Lang）的全栈 Web 框架：单端口四合一（HTTP+WebSocket+SSE+MCP）、@Embed 单二进制、零反射路由与可选三级等保/国密 TLCP/抗量子合规栈。",
       "nav.skip": "跳到正文",
       "nav.label": "主导航",
       "nav.resources": "相关资源",
@@ -214,15 +216,15 @@
       "bench.tab.p16": "管线化",
       "bench.tab.rss": "峰值内存",
       "bench.raw": "测试条件与完整数据",
-      "bench.source": "Arbor 0.4.1 基准数据来源",
+      "bench.source": "Arbor 0.4.3 基准数据来源",
       "bench.chart.p1.title": "长连接吞吐量 · p=1",
       "bench.chart.p1.hint": "越高越好",
       "bench.chart.p16.title": "管线化吞吐量 · p=16",
       "bench.chart.p16.hint": "越高越好",
       "bench.chart.rss.title": "峰值常驻内存 · p=1",
       "bench.chart.rss.hint": "越低越好",
-      "bench.footnote": "Arbor 0.4.1 SmartHttpAdapter 实测 /healthz（512 B JSON）、真实注册路由 /ping（486 B）与动态参数路由 /hello/:name（484 B），均携带 5 项安全响应头；smart-http 0.1.3、Lin std.http 与 Go 1.27.5 net/http 参考项为 102–141 B 极简 /ping。",
-      "bench.sub": "Apple M6，12 核，32 GiB 内存，macOS，Lin 0.22.0-rc.1（--opt speed），LIN_MAXPROCS=8，-t 4 -c 64。每轮 2 秒，取 3 轮中位数，零请求错误。",
+      "bench.footnote": "Arbor 0.4.3 SmartHttpAdapter 实测 /healthz（512 B JSON）、真实注册路由 /ping（476 B）与动态参数路由 /hello/:name（484 B），均携带 5 项安全响应头；smart-http 0.2.0、Lin std.http 与 Go 1.27.5 net/http 参考项为 102–141 B 极简 /ping。",
+      "bench.sub": "Apple M6，12 核，32 GiB 内存，macOS，Lin 0.22.0-rc.1（--opt speed），-t 4 -c 64，零请求错误，零重连。",
       "bench.col.server": "服务端与端点",
       "bench.col.p1": "p=1 RPS",
       "bench.col.p16": "p=16 RPS",
@@ -238,8 +240,10 @@
       "guard.col.rule": "规则",
       "guard.col.scope": "范围",
       "guard.col.desc": "检查内容",
+      "footer.vs": "对比 Go / Rust / Spring",
+      "footer.guide": "快速上手指南",
       "footer.readme": "使用指南",
-      "footer.lin": "Lin 官网",
+      "footer.lin": "Lin 语言",
       "footer.packages": "包索引",
       "footer.art": "插画源码",
       "footer.top": "回到顶部",
@@ -613,72 +617,72 @@ arbor db check-rolling .
 
   const BENCH_DATA = [
     {
-      nameEn: "smart-http 0.1.3",
+      nameEn: "smart-http 0.2.0",
       subEn: "/ping · 141 B ref",
-      nameZh: "smart-http 0.1.3",
+      nameZh: "smart-http 0.2.0",
       subZh: "/ping · 141 B 参考",
-      p1: 173089,
-      p16: 1534334,
-      p99: "0.62 ms",
-      rssVal: 20.0,
-      rssLabel: "20.0 MB"
+      p1: 182766,
+      p16: 2457874,
+      p99: "0.16 ms",
+      rssVal: 9.1,
+      rssLabel: "9.1 MiB"
     },
     {
       nameEn: "Lin std.http (ka=0)",
       subEn: "/ping · 102 B ref",
       nameZh: "Lin std.http (ka=0)",
       subZh: "/ping · 102 B 参考",
-      p1: 146989,
-      p16: 1135964,
-      p99: "1.35 ms",
-      rssVal: 17.3,
-      rssLabel: "17.3 MB"
+      p1: 180855,
+      p16: 1268387,
+      p99: "0.89 ms",
+      rssVal: 16.0,
+      rssLabel: "16.0 MiB"
     },
     {
-      nameEn: "Arbor 0.4.1 · smart-http",
+      nameEn: "Arbor 0.4.3 · smart-http",
       subEn: "/healthz · 512 B JSON + 5 headers",
-      nameZh: "Arbor 0.4.1 · smart-http",
+      nameZh: "Arbor 0.4.3 · smart-http",
       subZh: "/healthz · 512 B JSON + 5 安全头",
-      p1: 164802,
-      p16: 820599,
-      p99: "0.96 ms",
-      rssVal: 23.6,
-      rssLabel: "23.6 MB",
+      p1: 179816,
+      p16: 1244008,
+      p99: "0.65 ms",
+      rssVal: 14.9,
+      rssLabel: "14.9 MB",
       highlight: true
     },
     {
-      nameEn: "Arbor 0.4.1 · smart-http",
-      subEn: "/ping · real route, 486 B + 5 headers",
-      nameZh: "Arbor 0.4.1 · smart-http",
-      subZh: "/ping · 真实路由, 486 B + 5 安全头",
-      p1: 158844,
-      p16: 786098,
-      p99: "1.03 ms",
-      rssVal: 23.0,
-      rssLabel: "23.0 MB",
+      nameEn: "Arbor 0.4.3 · smart-http",
+      subEn: "/ping · real route, 476 B + 5 headers",
+      nameZh: "Arbor 0.4.3 · smart-http",
+      subZh: "/ping · 真实路由, 476 B + 5 安全头",
+      p1: 172385,
+      p16: 766777,
+      p99: "0.74 ms",
+      rssVal: 18.4,
+      rssLabel: "18.4 MB",
       highlight: true
     },
     {
-      nameEn: "Arbor 0.4.1 · smart-http",
+      nameEn: "Arbor 0.4.3 · smart-http",
       subEn: "/hello/:name · radix param, 484 B + 5 headers",
-      nameZh: "Arbor 0.4.1 · smart-http",
+      nameZh: "Arbor 0.4.3 · smart-http",
       subZh: "/hello/:name · 动态参数路由, 484 B + 5 安全头",
-      p1: 157532,
-      p16: 729483,
-      p99: "1.06 ms",
-      rssVal: 24.1,
-      rssLabel: "24.1 MB"
+      p1: 151482,
+      p16: 769141,
+      p99: "0.94 ms",
+      rssVal: 19.7,
+      rssLabel: "19.7 MB"
     },
     {
-      nameEn: "Arbor 0.4.1 · std.http",
-      subEn: "/healthz · ka=0, 491 B + 5 headers",
-      nameZh: "Arbor 0.4.1 · std.http",
-      subZh: "/healthz · ka=0, 491 B + 5 安全头",
-      p1: 147618,
-      p16: 525856,
-      p99: "1.48 ms",
-      rssVal: 19.5,
-      rssLabel: "19.5 MB"
+      nameEn: "Arbor 0.4.3 · std.http",
+      subEn: "/ping · ka=0, 455 B + 5 headers",
+      nameZh: "Arbor 0.4.3 · std.http",
+      subZh: "/ping · ka=0, 455 B + 5 安全头",
+      p1: 161318,
+      p16: 589889,
+      p99: "1.08 ms",
+      rssVal: 14.7,
+      rssLabel: "14.7 MB"
     },
     {
       nameEn: "Go 1.27.5 net/http",
@@ -686,46 +690,46 @@ arbor db check-rolling .
       nameZh: "Go 1.27.5 net/http",
       subZh: "/ping · 115 B 参考",
       p1: 150019,
-      p16: 358082,
+      p16: 405115,
       p99: "0.95 ms",
-      rssVal: 21.6,
-      rssLabel: "21.6 MB"
+      rssVal: 21.3,
+      rssLabel: "21.3 MiB"
     }
   ];
 
   const BENCH_DELTAS = {
     en: {
       p1: [
-        { val: "164.8k", title: "Arbor /healthz (p=1)", desc: "+9.9% over Go 1.27.5 net/http (150.0k RPS), 0.96 ms P99" },
-        { val: "158.8k", title: "Real /ping route (p=1)", desc: "+56.2% over v0.4.0 (101.7k) with 5 security headers" },
-        { val: "4.34 MiB", title: "Single native binary", desc: "1.82× smaller than Go net/http (7.89 MiB)" }
+        { val: "179.8k", title: "Arbor /healthz (p=1)", desc: "+19.9% over Go 1.27.5 net/http (150.0k RPS), 0.65 ms P99" },
+        { val: "172.4k", title: "Real /ping route (p=1)", desc: "+14.9% over Go net/http with 5 security headers, 0.74 ms P99" },
+        { val: "5.14 MiB", title: "Single native binary", desc: "35% smaller than Go net/http (7.9 MiB) with full starter stack" }
       ],
       p16: [
-        { val: "2.29×", title: "Arbor vs Go net/http", desc: "820,599 (/healthz) & 786,098 (/ping) vs 358,082 RPS" },
-        { val: "5.03×", title: "Real /ping vs v0.4.0", desc: "786,098 vs 156,341 RPS · lock-free COW dispatch" },
-        { val: "1.53M", title: "smart-http 0.1.3 engine", desc: "1,534,334 RPS (4.28× Go) · 0 socket errors" }
+        { val: "3.07×", title: "Arbor /healthz vs Go", desc: "1,244,008 RPS (+51.6% vs v0.4.1) vs Go 405,115 RPS" },
+        { val: "1.90×", title: "Param /hello/:name vs Go", desc: "769,141 RPS (radix param + 5 security headers) · 0 errors" },
+        { val: "2.46M", title: "smart-http 0.2.0 engine", desc: "2,457,874 RPS (6.07× Go) · 9.1 MiB RSS · 0 socket errors" }
       ],
       rss: [
-        { val: "23.0 MB", title: "Arbor /ping peak RSS", desc: "Down from 40.2–62.1 MB in v0.4.0 at p=1" },
-        { val: "19.5 MB", title: "Arbor std.http RSS", desc: "525,856 p=16 RPS with ka=0 and 5 security headers" },
-        { val: "0 locks", title: "Hot-path dispatch", desc: "Immutable COW route snapshot + lazy context + 16 shards" }
+        { val: "14.9 MB", title: "Arbor /healthz peak RSS", desc: "Down 36.9% from 23.6 MB in v0.4.1 at p=1 (0 B/0 allocs fast path)" },
+        { val: "14.7 MB", title: "Arbor std.http /ping RSS", desc: "161,318 p=1 & 589,889 p=16 RPS with ka=0 and 5 security headers" },
+        { val: "0 locks", title: "Hot-path dispatch", desc: "Immutable COW route snapshot + zero-box SmartFastContext + 16 shards" }
       ]
     },
     zh: {
       p1: [
-        { val: "164.8k", title: "Arbor /healthz (p=1)", desc: "领先 Go 1.27.5 net/http（150.0k RPS）+9.9%，P99 0.96 ms" },
-        { val: "158.8k", title: "真实 /ping 路由 (p=1)", desc: "较 v0.4.0（101.7k）提升 +56.2%，携带 5 项安全头" },
-        { val: "4.34 MiB", title: "原生单二进制体积", desc: "比 Go net/http（7.89 MiB）小 1.82×" }
+        { val: "179.8k", title: "Arbor /healthz (p=1)", desc: "领先 Go 1.27.5 net/http（150.0k RPS）+19.9%，P99 0.65 ms" },
+        { val: "172.4k", title: "真实 /ping 路由 (p=1)", desc: "领先 Go net/http +14.9%，携带 5 项安全头，P99 0.74 ms" },
+        { val: "5.14 MiB", title: "原生单二进制体积", desc: "比 Go net/http（7.9 MiB）小 35%，含完整 starter 全栈" }
       ],
       p16: [
-        { val: "2.29×", title: "Arbor 对比 Go net/http", desc: "820,599（/healthz）与 786,098（/ping）对比 358,082 RPS" },
-        { val: "5.03×", title: "真实 /ping 对比 v0.4.0", desc: "786,098 对比 156,341 RPS · 无锁 COW 快照分发" },
-        { val: "1.53M", title: "smart-http 0.1.3 引擎", desc: "1,534,334 RPS（4.28× Go）· 0 连接与请求错误" }
+        { val: "3.07×", title: "Arbor /healthz 对比 Go", desc: "1,244,008 RPS（较 v0.4.1 +51.6%）对比 Go 405,115 RPS" },
+        { val: "1.90×", title: "动态 /hello/:name 对比 Go", desc: "769,141 RPS（基数树参数路由 + 5 安全头）· 零错误" },
+        { val: "2.46M", title: "smart-http 0.2.0 引擎", desc: "2,457,874 RPS（6.07× Go）· 9.1 MiB RSS · 零连接错误" }
       ],
       rss: [
-        { val: "23.0 MB", title: "Arbor /ping 峰值内存", desc: "较 v0.4.0 的 40.2–62.1 MB 大幅降低" },
-        { val: "19.5 MB", title: "Arbor std.http 峰值内存", desc: "ka=0 下达 525,856 p=16 RPS 并保留 5 项安全头" },
-        { val: "0 锁", title: "热路径路由分发", desc: "不可变 COW 路由快照 + 惰性上下文 + 16 分片计数" }
+        { val: "14.9 MB", title: "Arbor /healthz 峰值内存", desc: "较 v0.4.1 的 23.6 MB 降低 36.9%（快路径 0 B / 0 allocs）" },
+        { val: "14.7 MB", title: "Arbor std.http /ping 内存", desc: "ka=0 下达 161,318 p=1 与 589,889 p=16 RPS 并保留 5 安全头" },
+        { val: "0 锁", title: "热路径路由分发", desc: "不可变 COW 路由快照 + 零 box 值上下文 + 16 分片计数" }
       ]
     }
   };
@@ -1132,10 +1136,10 @@ arbor db check-rolling .
     const filters = compressFeatures(selected);
     let toml;
     if (isDefaultStarter) {
-      toml = `[dependencies]\n# default = ["starter"]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.1" }`;
+      toml = `[dependencies]\n# default = ["starter"]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.3" }`;
     } else {
       const list = filters.map(name => `"${name}"`).join(", ");
-      toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.1", features = [${list}] }`;
+      toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.3", features = [${list}] }`;
     }
     byId("tomlOutput").querySelector("code").innerHTML = highlightToml(toml);
 

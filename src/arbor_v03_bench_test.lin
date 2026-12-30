@@ -43,3 +43,51 @@ fun BenchArborSmartHttpHealthzFastPath(b: ^testing.Bench) {
 		(*pool).Release(var ctx)
 	}
 }
+
+@Bench
+fun BenchArborSmartHttpPing(b: ^testing.Bench) {
+	let app = match tweb.ArborApp.New(tcore.ArborConfig.Default()) {
+		.Ok(a) => a
+		.Err(e) => panic e.ToString()
+	}
+	_ = app.GetPublic("/ping", "bench ping", (_ctx, _body) => .Ok(tweb.Text("pong")))
+	app.MarkReady()
+	let handler = match tweb.SmartHttpArborHandler.New(app, time.Duration.FromSeconds(5), .None, "", "") {
+		.Ok(h) => h
+		.Err(e) => panic e.ToString()
+	}
+	let pool = box smart_http.RequestCtxPool.New(4)
+	b.Iter { =>
+		var ctx = (*pool).Acquire()
+		ctx.SetRequestLine(.Get, "/ping", "/ping", "", .Http11)
+		handler.ServeHttp(var ctx)
+		b.Keep(ctx.StatusCode())
+		(*pool).Release(var ctx)
+	}
+}
+
+@Bench
+fun BenchArborSmartHttpParamRoute(b: ^testing.Bench) {
+	let app = match tweb.ArborApp.New(tcore.ArborConfig.Default()) {
+		.Ok(a) => a
+		.Err(e) => panic e.ToString()
+	}
+	_ = app.GetPublic(
+		"/hello/:name",
+		"bench hello",
+		(ctx, _body) => .Ok(tweb.Text("hello " + ctx.ParamOr("name", "world"))),
+	)
+	app.MarkReady()
+	let handler = match tweb.SmartHttpArborHandler.New(app, time.Duration.FromSeconds(5), .None, "", "") {
+		.Ok(h) => h
+		.Err(e) => panic e.ToString()
+	}
+	let pool = box smart_http.RequestCtxPool.New(4)
+	b.Iter { =>
+		var ctx = (*pool).Acquire()
+		ctx.SetRequestLine(.Get, "/hello/arbor", "/hello/arbor", "", .Http11)
+		handler.ServeHttp(var ctx)
+		b.Keep(ctx.StatusCode())
+		(*pool).Release(var ctx)
+	}
+}

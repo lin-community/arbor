@@ -1,0 +1,196 @@
+//! Opt-in MLPS3 (GB/T 22239-2019) WORM audit chain archiver (`--features mlps3`).
+
+@file:When(BuildTarget.Feature("mlps3"))
+
+import arbor.core as tcore
+import arbor.security as tsec
+import arbor.data as tdata
+import std.hash
+import std.strings
+import uuid
+
+/// Receipt returned after archiving a verified `AuditChain` batch to WORM object storage.
+pub struct WormArchiveReceipt {
+	pub key: String
+	pub sha256Hex: String
+	pub retainDays: I64
+	pub retentionMode: String
+	pub fromSeq: I64
+	pub toSeq: I64
+	pub manifestJson: String
+}
+
+/// MLPS3 WORM (Write-Once-Read-Many) audit batch archiver enforcing `retainDays >= 180`
+/// and strict `auditor`-only read/write separation (three-officer separation).
+pub struct WormAuditArchiver {
+	storage: dyn tdata.ObjectStorage
+	bucket: String
+	retainDays: I64
+}
+
+def WormAuditArchiver {
+	/// Constructs a `WormAuditArchiver`. Hard-rejects `retainDays < 180` per MLPS3 (GB/T 22239-2019).
+	pub fun New(
+		storage: dyn tdata.ObjectStorage,
+		bucket: String,
+		retainDays: I64,
+	) -> WormAuditArchiver ! tcore.ArborError {
+		if retainDays < MLPS3_MIN_WORM_RETENTION_DAYS {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"MLPS3_WORM_RETENTION_TOO_SHORT",
+				"arbor: MLPS3 requires WORM audit retention >= 180 days",
+			))
+		}
+		let cleanBucket = if bucket.Trim().Len() > 0 {
+			bucket.Trim()
+		} else {
+			"audit-worm"
+		}
+		if !tdata.IsSafeStorageSegment(cleanBucket) {
+			return .Err(tcore.ArborError.InvalidConfig("WORM_INVALID_BUCKET", "arbor: invalid WORM bucket name"))
+		}
+		.Ok(WormAuditArchiver{ storage: storage; bucket: cleanBucket; retainDays: retainDays })
+	}
+
+	/// Verifies `chain` across `[fromSeq..toSeq]`, builds a SHA-256 COMPLIANCE WORM manifest,
+	/// and archives it under `<bucket>/<tenant>/audit-worm/<YYYY>/<MM>/<DD>/<uuidv7>.json` (`auditor`-only!).
+	pub fun ArchiveBatch(
+		self,
+		ctx: dyn tcore.RequestContext,
+		chain: tsec.AuditChain,
+		fromSeq: I64,
+		toSeq: I64,
+		year: I64,
+		month: I64,
+		day: I64,
+	) -> WormArchiveReceipt ! tcore.ArborError {
+		try AssertAuditorOnly(ctx)
+		if year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31 {
+			return .Err(tcore.ArborError.BadRequest("WORM_INVALID_DATE", "arbor: invalid archive calendar date"))
+		}
+		let tid = try tsec.RequireTenantId(ctx)
+		try chain.Flush()
+		let rep = try chain.VerifyRange(fromSeq, toSeq)
+		if !rep.valid {
+			return .Err(tcore.ArborError.AuditTampered("arbor: refusing to archive tampered audit range: " + rep.reason))
+		}
+
+		let sb = StringBuilder.WithCapacity(512)
+		sb.Append(#"{"retention_mode":"COMPLIANCE","retain_days":"#)
+		sb.AppendI64(self.retainDays)
+		sb.Append(#","tenant_id":"#)
+		tcore.AppendJsonQuoted(sb, tid)
+		sb.Append(#","from_seq":"#)
+		sb.AppendI64(fromSeq)
+		sb.Append(#","to_seq":"#)
+		sb.AppendI64(toSeq)
+		sb.Append(#","checked_count":"#)
+		sb.AppendI64(rep.checkedCount)
+		sb.Append(#","records":["#)
+		var emitted: I64 = 0
+		var seq = fromSeq
+		for seq <= toSeq {
+			if let .Some(rec) = chain.Get(seq) {
+				if emitted > 0 {
+					sb.AppendByte(b',')
+				}
+				sb.Append(#"{"seq":"#)
+				sb.AppendI64(rec.seq)
+				sb.Append(#","hash":"#)
+				tcore.AppendJsonQuoted(sb, rec.hashHex)
+				sb.Append(#","sig":"#)
+				tcore.AppendJsonQuoted(sb, rec.signatureHex)
+				sb.Append(#","action":"#)
+				tcore.AppendJsonQuoted(sb, rec.event.action)
+				sb.AppendByte(b'}')
+				emitted += 1
+			}
+			seq += 1
+		}
+		sb.Append("]}")
+		let manifestJson = sb.Build()
+		let bytes = manifestJson.Bytes()
+		let digest = hash.Sha256Hex(bytes)
+
+		let key = self.bucket + "/" + tid + "/audit-worm/" + WormPad4(year) + "/" + WormPad2(month) +
+			"/" + WormPad2(day) + "/" + uuid.NewV7().ToString() + ".json"
+		try tdata.ValidateObjectKeyPath(key)
+		let meta = tdata.ObjectMeta{
+			bucket: self.bucket
+			key: key
+			tenantId: tid
+			bizDomain: "audit-worm"
+			contentType: "application/json"
+			sizeBytes: bytes.Len()
+			sha256Hex: digest
+			visibility: .Private
+			originalFilename: "audit_batch.json"
+			createdAtMs: 0
+		}
+		let stored = try self.storage.PutObject(meta, bytes)
+		.Ok(WormArchiveReceipt{
+			key: stored.key
+			sha256Hex: stored.sha256Hex
+			retainDays: self.retainDays
+			retentionMode: "COMPLIANCE"
+			fromSeq: fromSeq
+			toSeq: toSeq
+			manifestJson: manifestJson
+		})
+	}
+
+	/// Reads an archived WORM audit batch (`auditor`-only; rejects `sysadmin`/`secadmin`/`member` with `403`).
+	pub fun ReadArchive(self, ctx: dyn tcore.RequestContext, key: String) -> tdata.ObjectData ! tcore.ArborError {
+		try AssertAuditorOnly(ctx)
+		try tdata.ValidateObjectKeyPath(key)
+		let tid = try tsec.RequireTenantId(ctx)
+		self.storage.GetObject(self.bucket, key, tid)
+	}
+}
+
+fun AssertAuditorOnly(ctx: dyn tcore.RequestContext) -> Unit ! tcore.ArborError {
+	let actor = match ctx.Actor() {
+		.Some(p) => p
+		.None => return .Err(tcore.ArborError.Unauthorized("AUTH_REQUIRED", "arbor: auditor authentication required"))
+	}
+	try tsec.AssertThreeOfficerSeparation(actor.roles)
+	if !actor.HasRole("auditor") {
+		return .Err(tcore.ArborError.PolicyDenied("MLPS3_AUDITOR_ONLY", "arbor: WORM audit archive requires 'auditor' role"))
+	}
+	.Ok(.())
+}
+
+fun WormPad2(v: I64) -> String {
+	let n = if v < 0 {
+		0
+	} else if v > 99 {
+		99
+	} else {
+		v
+	}
+	if n < 10 {
+		return "0" + n.ToString()
+	}
+	n.ToString()
+}
+
+fun WormPad4(v: I64) -> String {
+	let n = if v < 0 {
+		0
+	} else if v > 9999 {
+		9999
+	} else {
+		v
+	}
+	let s = n.ToString()
+	if s.Len() == 1 {
+		return "000" + s
+	}
+	if s.Len() == 2 {
+		return "00" + s
+	}
+	if s.Len() == 3 {
+		return "0" + s
+	}
+	s
+}

@@ -1,4 +1,4 @@
-# arbor 0.4.1 — LLM Quick Index (`Lin >= 0.22.0-rc.1`)
+# arbor 0.4.3 — LLM Quick Index (`Lin >= 0.22.0-rc.1`)
 
 > Full-stack web framework rooted in Lin (`lin-community/arbor`, companion to `lin-community/grove`).
 > For the complete zero-hallucination cookbook (6-line Hello -> CRUD/ORM -> WS/SSE/MCP -> Auth/Policy -> ARBOR001–010), see [`llms-full.txt`](llms-full.txt).
@@ -6,7 +6,7 @@
 ## Install (`lin.toml`)
 ```toml
 [dependencies]
-arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
+arbor = { pkg = "lin-community/arbor", version = "0.4.3" }
 # Opt-in LEGO adapters: features = ["starter", "lego"]
 # Enterprise / Compliance: features = ["pro"] | features = ["gov-pqc"]
 # Minimal WASI / zero optional deps: features = []

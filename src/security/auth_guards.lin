@@ -1,0 +1,392 @@
+//! Bearer/Cookie/CSRF dual-track authenticators, one-time `TicketStore`, and `LoginLockoutGuard`.
+
+import arbor.core as tcore
+import core.math
+import std.rand
+import std.strings
+import std.time
+
+/// Extracts a raw `Authorization: Bearer <token>` credential (case-insensitive `Bearer` scheme).
+pub fun ExtractBearerToken(headers: Map[String, String]) -> ?String {
+	let auth = match tcore.LookupHeaderCI(headers, "Authorization") {
+		.Some(v) => v.Trim()
+		.None => return .None
+	}
+	if auth.Len() <= 7 {
+		return .None
+	}
+	let prefix = auth.Slice(0, 7).ToAsciiLower()
+	if prefix != "bearer " {
+		return .None
+	}
+	let tok = auth.Slice(7, auth.Len()).Trim()
+	if tok.Len() == 0 {
+		return .None
+	}
+	.Some(tok)
+}
+
+/// Extracts a named cookie value from the `Cookie` request header.
+pub fun ExtractCookieValue(headers: Map[String, String], cookieName: String) -> ?String {
+	let raw = match tcore.LookupHeaderCI(headers, "Cookie") {
+		.Some(v) => v
+		.None => return .None
+	}
+	let parts = raw.Split(";")
+	var i: I64 = 0
+	for i < parts.Len() {
+		let kv = parts[i].Trim()
+		let eqIdx = tcore.FindByteIndex(kv, b'=')
+		if eqIdx > 0 {
+			let name = kv.Slice(0, eqIdx).Trim()
+			if name == cookieName {
+				let val = kv.Slice(eqIdx + 1, kv.Len()).Trim()
+				return .Some(val)
+			}
+		}
+		i += 1
+	}
+	.None
+}
+
+/// Formats a hardened `Set-Cookie` header for browser session cookies (`HttpOnly; SameSite=Lax|Strict; Secure`).
+pub fun FormatSessionCookie(name: String, value: String, maxAgeSec: I64, secure: Bool, strictSameSite: Bool) -> String {
+	let sb = StringBuilder.WithCapacity(128)
+	sb.Append(name)
+	sb.AppendByte(b'=')
+	sb.Append(value)
+	sb.Append("; Path=/; HttpOnly; Max-Age=")
+	sb.AppendI64(maxAgeSec)
+	sb.Append("; SameSite=")
+	sb.Append(if strictSameSite { "Strict" } else { "Lax" })
+	if secure {
+		sb.Append("; Secure")
+	}
+	sb.Build()
+}
+
+/// Validates browser CSRF defenses (`Sec-Fetch-Site` + constant-time double-submit `X-CSRF-Token` == cookie).
+pub fun VerifyBrowserCsrf(headers: Map[String, String], csrfCookieName: String) -> Unit ! tcore.ArborError {
+	if let .Some(fetchSite) = tcore.LookupHeaderCI(headers, "Sec-Fetch-Site") {
+		let s = fetchSite.Trim().ToAsciiLower()
+		if s == "cross-site" {
+			return .Err(tcore.ArborError.Forbidden("CSRF_CROSS_SITE", "arbor: cross-site browser mutation rejected"))
+		}
+	}
+	let headerTok = match tcore.LookupHeaderCI(headers, "X-CSRF-Token") {
+		.Some(v) => v.Trim()
+		.None => return .Err(tcore.ArborError.Forbidden("CSRF_MISSING", "arbor: missing X-CSRF-Token header"))
+	}
+	let cookieTok = match ExtractCookieValue(headers, csrfCookieName) {
+		.Some(v) => v.Trim()
+		.None => return .Err(tcore.ArborError.Forbidden("CSRF_MISSING", "arbor: missing CSRF cookie"))
+	}
+	if headerTok.Len() < 16 || !tcore.ConstantTimeStrEq(headerTok, cookieTok) {
+		return .Err(tcore.ArborError.Forbidden("CSRF_MISMATCH", "arbor: CSRF token validation failed"))
+	}
+	.Ok(.())
+}
+
+/// Result of dual-track request authentication (`Authorization: Bearer` OR Browser `HttpOnly` Cookie + CSRF).
+pub struct AuthResult {
+	pub principal: tcore.Principal
+	pub track: AuthTrack
+}
+
+/// Authenticates a request via dual-track stateless auth:
+/// - Track A (App / MiniProgram / API): `Authorization: Bearer <AccessToken>` (no CSRF required)
+/// - Track B (Browser): `HttpOnly` session cookie + CSRF check on state-changing HTTP methods (`POST`/`PUT`/`PATCH`/`DELETE`)
+pub fun AuthenticateDualTrack(
+	codec: dyn SessionTokenCodec,
+	method: String,
+	headers: Map[String, String],
+	sessionCookieName: String,
+	csrfCookieName: String,
+) -> AuthResult ! tcore.ArborError {
+	if let .Some(bearer) = ExtractBearerToken(headers) {
+		let principal = try codec.VerifyAccess(bearer)
+		return .Ok(AuthResult{ principal: principal; track: .BearerToken })
+	}
+	if let .Some(cookieTok) = ExtractCookieValue(headers, sessionCookieName) {
+		let m = method.ToAsciiUpper()
+		if m != "GET" && m != "HEAD" && m != "OPTIONS" {
+			try VerifyBrowserCsrf(headers, csrfCookieName)
+		}
+		let principal = try codec.VerifyAccess(cookieTok)
+		return .Ok(AuthResult{ principal: principal; track: .BrowserCookie })
+	}
+	.Err(tcore.ArborError.Unauthorized("AUTH_REQUIRED", "arbor: authentication credentials required"))
+}
+
+// ============================================================================
+// MiniProgram / App Short-Lived Single-Use WS/SSE TicketStore
+// ============================================================================
+
+struct TicketEntry {
+	principal: tcore.Principal
+	purpose: String
+	expiresAtMs: I64
+	consumed: Bool
+}
+
+struct TicketStoreState {
+	tickets: Map[String, TicketEntry]
+	maxEntries: I64
+	defaultTtlMs: I64
+}
+
+/// Thread-safe, single-use, short-lived ticket store for WeChat/Alipay MiniProgram WS & SSE handshakes
+/// where custom HTTP `Authorization` headers cannot be attached to `connectSocket`.
+pub struct TicketStore {
+	state: ^TicketStoreState
+	lock: tcore.ArborLock
+}
+
+def TicketStore {
+	/// Creates a bounded `TicketStore` (default TTL clamped to `<= 30,000 ms`).
+	pub fun New(maxEntries: I64, defaultTtlMs: I64) -> TicketStore ! tcore.ArborError {
+		if maxEntries <= 0 {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_TICKET_CAP", "arbor: TicketStore maxEntries must be positive"))
+		}
+		if defaultTtlMs <= 0 || defaultTtlMs > 30000 {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_TICKET_TTL", "arbor: WS/SSE ticket TTL must be in 1..30000 ms"))
+		}
+		let st = box TicketStoreState{
+			tickets: Map[String, TicketEntry].New()
+			maxEntries: maxEntries
+			defaultTtlMs: defaultTtlMs
+		}
+		.Ok(TicketStore{ state: st; lock: tcore.NewArborLock() })
+	}
+
+	/// Issues a random single-use ticket bound to `principal` and `purpose` (e.g. `"ws"` or `"sse"`).
+	pub fun IssueAt(self, principal: tcore.Principal, purpose: String, nowMs: I64) -> String ! tcore.ArborError {
+		let rnd = match rand.Bytes(24) {
+			.Ok(bs) => bs
+			.Err(e) => return .Err(tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()))
+		}
+		let ticket = Base64UrlEncode(rnd.AsSlice())
+		tcore.ZeroizeBytes(rnd)
+		let ticketHash = hash.Sha256Hex(("arbor:ticket:" + ticket).Bytes())
+
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		if (*self.state).tickets.Len() >= (*self.state).maxEntries {
+			PruneExpiredTicketsLocked(self.state, nowMs)
+		}
+		if (*self.state).tickets.Len() >= (*self.state).maxEntries {
+			return .Err(tcore.ArborError.TooManyRequests("arbor: ticket store saturated", 1))
+		}
+		let expMs = nowMs.SaturatingAdd((*self.state).defaultTtlMs)
+		(*self.state).tickets.Set(ticketHash, TicketEntry{
+			principal: principal
+			purpose: purpose
+			expiresAtMs: expMs
+			consumed: false
+		})
+		.Ok(ticket)
+	}
+
+	/// Atomically consumes a ticket once; rejects expired, wrong-purpose, or replayed tickets.
+	pub fun ConsumeAt(self, ticket: String, expectedPurpose: String, nowMs: I64) -> tcore.Principal ! tcore.ArborError {
+		if ticket.Len() == 0 {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_TICKET", "arbor: empty ticket"))
+		}
+		let ticketHash = hash.Sha256Hex(("arbor:ticket:" + ticket).Bytes())
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let entry = match (*self.state).tickets.Get(ticketHash) {
+			.Some(e) => e
+			.None => return .Err(tcore.ArborError.Unauthorized("INVALID_TICKET", "arbor: unknown or expired ticket"))
+		}
+		// Immediately delete so every ticket is strictly single-use.
+		_ = (*self.state).tickets.Delete(ticketHash)
+		if entry.consumed || nowMs >= entry.expiresAtMs {
+			return .Err(tcore.ArborError.Unauthorized("TICKET_EXPIRED", "arbor: ticket expired or already used"))
+		}
+		if entry.purpose != expectedPurpose {
+			return .Err(tcore.ArborError.Unauthorized("TICKET_PURPOSE_MISMATCH", "arbor: ticket purpose mismatch"))
+		}
+		.Ok(entry.principal)
+	}
+}
+
+fun PruneExpiredTicketsLocked(st: ^TicketStoreState, nowMs: I64) {
+	let expired: List[String] = []
+	for k in (*st).tickets.Keys() {
+		if let .Some(e) = (*st).tickets.Get(k) {
+			if e.consumed || nowMs >= e.expiresAtMs {
+				expired.Push(k)
+			}
+		}
+	}
+	var i: I64 = 0
+	for i < expired.Len() {
+		_ = (*st).tickets.Delete(expired[i])
+		i += 1
+	}
+}
+
+// ============================================================================
+// MLPS3 5-Fail Account + IP Dual Lockout Guard
+// ============================================================================
+
+struct FailRecord {
+	failures: I64
+	lockedUntilMs: I64
+}
+
+struct LockoutState {
+	maxFailures: I64
+	lockDurationMs: I64
+	maxKeys: I64
+	accounts: Map[String, FailRecord]
+	ips: Map[String, FailRecord]
+}
+
+/// Thread-safe MLPS3 brute-force lockout guard enforcing dual Account + IP failure caps (default 5 fails -> 15m lock).
+pub struct LoginLockoutGuard {
+	state: ^LockoutState
+	lock: tcore.ArborLock
+}
+
+def LoginLockoutGuard {
+	/// Creates a lockout guard (`maxFailures = 5`, `lockDurationMs = 900_000` [15 min], bounded `maxKeys`).
+	pub fun New(maxFailures: I64, lockDurationMs: I64, maxKeys: I64) -> LoginLockoutGuard ! tcore.ArborError {
+		if maxFailures <= 0 || lockDurationMs <= 0 || maxKeys <= 0 {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_LOCKOUT", "arbor: lockout parameters must be positive"))
+		}
+		let st = box LockoutState{
+			maxFailures: maxFailures
+			lockDurationMs: lockDurationMs
+			maxKeys: maxKeys
+			accounts: Map[String, FailRecord].New()
+			ips: Map[String, FailRecord].New()
+		}
+		.Ok(LoginLockoutGuard{ state: st; lock: tcore.NewArborLock() })
+	}
+
+	/// Checks whether either `accountKey` or `clientIp` is currently locked at `nowMs`.
+	pub fun CheckAllowedAt(self, accountKey: String, clientIp: String, nowMs: I64) -> Unit ! tcore.ArborError {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		if let .Some(ar) = (*self.state).accounts.Get(accountKey) {
+			if nowMs < ar.lockedUntilMs {
+				let remSec = (ar.lockedUntilMs.SaturatingSub(nowMs) + 999) / 1000
+				return .Err(tcore.ArborError.TooManyRequests("arbor: account temporarily locked after repeated failures", remSec))
+			}
+		}
+		if let .Some(ir) = (*self.state).ips.Get(clientIp) {
+			if nowMs < ir.lockedUntilMs {
+				let remSec = (ir.lockedUntilMs.SaturatingSub(nowMs) + 999) / 1000
+				return .Err(tcore.ArborError.TooManyRequests("arbor: client IP temporarily locked after repeated failures", remSec))
+			}
+		}
+		.Ok(.())
+	}
+
+	/// Records an authentication failure for both `accountKey` and `clientIp`, returning `true` if lockout tripped.
+	pub fun RecordFailureAt(self, accountKey: String, clientIp: String, nowMs: I64) -> Bool {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let trippedAcc = BumpFailureMap(
+			(*self.state).accounts,
+			accountKey,
+			(*self.state).maxFailures,
+			(*self.state).lockDurationMs,
+			(*self.state).maxKeys,
+			nowMs,
+		)
+		let trippedIp = BumpFailureMap(
+			(*self.state).ips,
+			clientIp,
+			(*self.state).maxFailures,
+			(*self.state).lockDurationMs,
+			(*self.state).maxKeys,
+			nowMs,
+		)
+		trippedAcc || trippedIp
+	}
+
+	/// Clears failure counters for `accountKey` upon successful login.
+	pub fun RecordSuccess(self, accountKey: String) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		_ = (*self.state).accounts.Delete(accountKey)
+		tcore.UnlockArbor(lock)
+	}
+}
+
+fun BumpFailureMap(
+	m: Map[String, FailRecord],
+	key: String,
+	maxFailures: I64,
+	lockDurationMs: I64,
+	maxKeys: I64,
+	nowMs: I64,
+) -> Bool {
+	if !m.Has(key) && m.Len() >= maxKeys {
+		// Step 1: Evict expired lockout entries first to bound memory strictly.
+		let drop: List[String] = []
+		for k in m.Keys() {
+			if let .Some(r) = m.Get(k) {
+				if r.lockedUntilMs > 0 && nowMs >= r.lockedUntilMs {
+					drop.Push(k)
+				}
+			}
+		}
+		var i: I64 = 0
+		for i < drop.Len() {
+			_ = m.Delete(drop[i])
+			i += 1
+		}
+		// Step 2: If still full, evict ONLY unlocked entries (NEVER clear actively locked accounts/IPs!).
+		if m.Len() >= maxKeys {
+			var evictKey = ""
+			var minFails: I64 = 9223372036854775807
+			for k in m.Keys() {
+				if let .Some(r) = m.Get(k) {
+					let isActivelyLocked = r.lockedUntilMs > 0 && nowMs < r.lockedUntilMs
+					if !isActivelyLocked && r.failures < minFails {
+						minFails = r.failures
+						evictKey = k
+					}
+				}
+			}
+			if evictKey.Len() > 0 {
+				_ = m.Delete(evictKey)
+			} else {
+				// All slots are actively locked: preserve every active lockout intact (never m.Clear()!).
+				return false
+			}
+		}
+	}
+	var cur = match m.Get(key) {
+		.Some(r) => r
+		.None => FailRecord{ failures: 0; lockedUntilMs: 0 }
+	}
+	if cur.lockedUntilMs > 0 && nowMs >= cur.lockedUntilMs {
+		cur = FailRecord{ failures: 0; lockedUntilMs: 0 }
+	}
+	let nextFails = cur.failures + 1
+	var lockedUntil = cur.lockedUntilMs
+	var tripped = false
+	if nextFails >= maxFailures {
+		lockedUntil = nowMs.SaturatingAdd(lockDurationMs)
+		tripped = true
+	}
+	m.Set(key, FailRecord{ failures: nextFails; lockedUntilMs: lockedUntil })
+	tripped
+}

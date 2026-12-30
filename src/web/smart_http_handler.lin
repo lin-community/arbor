@@ -18,7 +18,7 @@ import uuid
 import arbor.core as tcore
 import arbor.security as tsec
 
-const FAST_HEALTHZ_BODY: String = #"{"status":"ok","version":""# + tcore.VERSION + "\"}"
+const FAST_HEALTHZ_BODY: String = #"{"status":"ok","version":"0.4.3"}"#
 const FAST_READYZ_BODY: String = #"{"status":"ready"}"#
 
 fun LookupRawHeaderCI(rawHdrs: Slice[smart_http.HeaderEntry], name: String) -> ?String {
@@ -33,128 +33,60 @@ fun LookupRawHeaderCI(rawHdrs: Slice[smart_http.HeaderEntry], name: String) -> ?
 	.None
 }
 
-struct SmartFastLazy {
-	traceId: String
-	clientIp: String
-	clientMeta: ?tcore.ClientMeta
-	startedAt: ?time.Instant
-}
-
-struct SmartFastState {
+/// Zero-Map, zero-lock, zero-`box` value `tcore.RequestContext` backed directly by `smart_http.RequestCtx` headers.
+/// Never escapes past synchronous `ServeHttp` (WebSocket upgrades materialize an owned `ArborRequestContext`).
+struct SmartFastContext {
 	peerIp: String
 	rawHdrs: Slice[smart_http.HeaderEntry]
 	resolver: ^tcore.TrustedProxyResolver
 	budget: time.Duration
 	actor: ?^tcore.Principal
-	lazy: ?^SmartFastLazy
-}
-
-/// Zero-Map, zero-lock lazy `tcore.RequestContext` backed directly by `smart_http.RequestCtx` headers.
-/// Never escapes past synchronous `ServeHttp` (WebSocket upgrades materialize a full `ArborRequestContext`).
-struct SmartFastContext {
-	st: ^SmartFastState
-}
-
-def SmartFastContext {
-	fun EnsureLazy(self) -> ^SmartFastLazy {
-		if let .Some(l) = (*self.st).lazy {
-			return l
-		}
-		let l = box SmartFastLazy{
-			traceId: ""
-			clientIp: ""
-			clientMeta: .None
-			startedAt: .None
-		}
-		(*self.st).lazy = .Some(l)
-		l
-	}
 }
 
 def SmartFastContext: tcore.RequestContext {
 	pub fun TraceId(self) -> String {
-		let l = self.EnsureLazy()
-		if (*l).traceId.Len() > 0 {
-			return (*l).traceId
+		let incoming = LookupRawHeaderCI(self.rawHdrs, "X-Trace-Id") ?? ""
+		if incoming.Len() >= 8 && incoming.Len() <= 64 {
+			return tcore.SanitizeHeaderToken(incoming, 64)
 		}
-		let incoming = LookupRawHeaderCI((*self.st).rawHdrs, "X-Trace-Id") ?? ""
-		let id = if incoming.Len() >= 8 && incoming.Len() <= 64 {
-			tcore.SanitizeHeaderToken(incoming, 64)
-		} else {
-			uuid.NewV7().ToString()
-		}
-		(*l).traceId = id
-		id
+		uuid.NewV7().ToString()
 	}
 
 	pub fun TenantId(self) -> String {
-		match (*self.st).actor {
+		match self.actor {
 			.Some(p) => (*p).tenantId
 			.None => ""
 		}
 	}
 
 	pub fun ClientIp(self) -> String {
-		let l = self.EnsureLazy()
-		if (*l).clientIp.Len() > 0 {
-			return (*l).clientIp
-		}
-		let xff = LookupRawHeaderCI((*self.st).rawHdrs, "X-Forwarded-For")
-		let ip = (*(*self.st).resolver).ResolveClientIp((*self.st).peerIp, xff)
-		(*l).clientIp = ip
-		ip
+		let xff = LookupRawHeaderCI(self.rawHdrs, "X-Forwarded-For")
+		(*self.resolver).ResolveClientIp(self.peerIp, xff)
 	}
 
 	pub fun Actor(self) -> ?tcore.Principal {
-		match (*self.st).actor {
+		match self.actor {
 			.Some(p) => .Some(*p)
 			.None => .None
 		}
 	}
 
 	pub fun RemainingBudget(self) -> time.Duration {
-		let l = self.EnsureLazy()
-		let started = match (*l).startedAt {
-			.Some(t) => t
-			.None => {
-				(*l).startedAt = .Some(time.Instant.Now())
-				return (*self.st).budget
-			}
-		}
-		let elapsed = started.Elapsed()
-		let rem = (*self.st).budget - elapsed
-		if rem.IsNegative() {
-			return time.Duration.Zero()
-		}
-		rem
+		self.budget
 	}
 
 	pub fun IsCanceled(self) -> Bool {
-		match (*self.st).lazy {
-			.None => false
-			.Some(l) => {
-				if (*l).startedAt.IsNone() {
-					return false
-				}
-				self.RemainingBudget().IsZero() && !(*self.st).budget.IsZero()
-			}
-		}
+		false
 	}
 
 	pub fun Header(self, name: String) -> ?String {
-		LookupRawHeaderCI((*self.st).rawHdrs, name)
+		LookupRawHeaderCI(self.rawHdrs, name)
 	}
 
 	pub fun ClientMeta(self) -> tcore.ClientMeta {
-		let l = self.EnsureLazy()
-		if let .Some(cm) = (*l).clientMeta {
-			return cm
-		}
-		let rawPlat = LookupRawHeaderCI((*self.st).rawHdrs, "X-Platform") ?? ""
-		let rawVer = LookupRawHeaderCI((*self.st).rawHdrs, "X-Client-Version") ?? ""
-		let cm = tcore.ClientMeta.FromValues(rawPlat, rawVer)
-		(*l).clientMeta = .Some(cm)
-		cm
+		let rawPlat = LookupRawHeaderCI(self.rawHdrs, "X-Platform") ?? ""
+		let rawVer = LookupRawHeaderCI(self.rawHdrs, "X-Client-Version") ?? ""
+		tcore.ClientMeta.FromValues(rawPlat, rawVer)
 	}
 
 	pub fun Param(self, _name: String) -> ?String {
@@ -282,9 +214,9 @@ def SmartHttpArborHandler {
 	fun WriteResponseHeaders(self, var ctx: smart_http.RequestCtx, resp: ArborResponse, noPriorHeaders: Bool) {
 		if resp.useDefaultSecurityHeaders {
 			self.WriteFastSecurityHeaders(var ctx, false, noPriorHeaders)
-			if resp.headers.Len() == 0 {
-				return
-			}
+		}
+		if resp.headers.Len() == 0 {
+			return
 		}
 		for k, v in resp.headers {
 			ctx.SetHeader(k, v)
@@ -352,7 +284,7 @@ def SmartHttpArborHandler: smart_http.HttpHandler {
 		} else {
 			"127.0.0.1"
 		}
-		let methodStr = ctx.Method().AsStr()
+		let methodStr = if isGet { "GET" } else { ctx.Method().AsStr() }
 
 		// Optional dual-track authentication: only allocate an auth header Map when authCodec is configured
 		// AND Authorization/Cookie headers are actually present on the request.
@@ -402,14 +334,11 @@ def SmartHttpArborHandler: smart_http.HttpHandler {
 		}
 
 		let fastCtx = SmartFastContext{
-			st: box SmartFastState{
-				peerIp: peerIp
-				rawHdrs: rawHdrs
-				resolver: self.resolver
-				budget: self.requestBudget
-				actor: actor
-				lazy: .None
-			}
+			peerIp: peerIp
+			rawHdrs: rawHdrs
+			resolver: self.resolver
+			budget: self.requestBudget
+			actor: actor
 		}
 
 		let bodyStr = if ctx.Body().Len() > 0 {

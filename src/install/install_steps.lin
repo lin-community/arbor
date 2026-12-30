@@ -1,0 +1,541 @@
+//! `InstallWizard` multi-step handlers: DB test, configuration, rolling migrations, and final lock.
+
+import arbor.core as tcore
+import arbor.security as tsec
+import arbor.web as tweb
+import std.hash
+import std.json
+import std.strings
+import std.time
+import uuid
+
+def InstallWizard {
+
+	fun HandleStepTestDb(
+		self,
+		ctx: dyn tcore.RequestContext,
+		bodyJson: ?json.Value,
+		path: String,
+		cspNonce: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		let v = match bodyJson {
+			.Some(j) => j
+			.None => return self.InstallErrorResponse(
+				tcore.ArborError.BadRequest("MISSING_BODY", "arbor: db_driver and db_url required"),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		let driverStr = JsonStrField(v, "db_driver", "lindb")
+		let dbUrl = JsonStrField(v, "db_url", "")
+		let driver = match tcore.DbDriverKind.Parse(driverStr) {
+			.Ok(d) => d
+			.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let detail = match (*self.state).dbAdapter.TestConnection(driver, dbUrl) {
+			.Ok(msg) => msg
+			.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).dbTested = true
+		(*self.state).testedDriver = driver
+		(*self.state).testedDbUrl = dbUrl.Trim()
+		tcore.UnlockArbor(lock)
+
+		let sb = StringBuilder.WithCapacity(192)
+		sb.Append(#"{"step":"test-db","ok":true,"db_driver":"#)
+		tcore.AppendJsonQuoted(sb, driver.ToString())
+		sb.Append(#","detail":"#)
+		tcore.AppendJsonQuoted(sb, detail)
+		sb.AppendByte(b'}')
+		self.InstallJsonResponse(200, sb.Build(), cspNonce, prodMode)
+	}
+
+	fun HandleStepConfigure(
+		self,
+		ctx: dyn tcore.RequestContext,
+		bodyJson: ?json.Value,
+		path: String,
+		cspNonce: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		let v = match bodyJson {
+			.Some(j) => j
+			.None => return self.InstallErrorResponse(
+				tcore.ArborError.BadRequest("MISSING_BODY", "arbor: configuration payload required"),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		let appName = JsonStrField(v, "app_name", (*self.state).cfg.appName).Trim()
+		if appName.Len() == 0 || appName.Len() > 64 {
+			return self.InstallErrorResponse(
+				tcore.ArborError.Unprocessable(
+					"INVALID_APP_NAME",
+					"arbor: app_name must be 1..64 bytes",
+					[tcore.FieldError.New("app_name", "invalid", "app_name must be 1..64 bytes")],
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		let env = match tcore.AppEnv.Parse(JsonStrField(v, "env", "prod")) {
+			.Ok(e) => e
+			.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let host = JsonStrField(v, "host", "0.0.0.0").Trim()
+		let port = JsonIntField(v, "port", 8080)
+		if port <= 0 || port > 65535 {
+			return self.InstallErrorResponse(
+				tcore.ArborError.Unprocessable(
+					"INVALID_PORT",
+					"arbor: port must be in 1..65535",
+					[tcore.FieldError.New("port", "range", "port must be in 1..65535")],
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let defaultDriver = if (*self.state).dbTested {
+			(*self.state).testedDriver.ToString()
+		} else {
+			"lindb"
+		}
+		let defaultDbUrl = if (*self.state).dbTested {
+			(*self.state).testedDbUrl
+		} else {
+			"lindb://127.0.0.1:5432/" + appName
+		}
+		tcore.UnlockArbor(lock)
+
+		let dbDriver = match tcore.DbDriverKind.Parse(JsonStrField(v, "db_driver", defaultDriver)) {
+			.Ok(d) => d
+			.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let dbUrl = JsonStrField(v, "db_url", defaultDbUrl).Trim()
+		if let .Err(e) = ValidateInstallDbUrl(dbDriver, dbUrl) {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+
+		let adminUsername = JsonStrField(v, "admin_username", "sysadmin").Trim()
+		let adminEmail = JsonStrField(v, "admin_email", "admin@example.com").Trim()
+		let adminPassword = JsonStrField(v, "admin_password", "")
+		if adminUsername.Len() < 3 || adminUsername.Len() > 64 {
+			return self.InstallErrorResponse(
+				tcore.ArborError.Unprocessable(
+					"INVALID_ADMIN_USERNAME",
+					"arbor: admin_username must be 3..64 chars",
+					[tcore.FieldError.New("admin_username", "length", "must be 3..64 characters")],
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		if !adminEmail.Contains("@") || adminEmail.Len() < 5 {
+			return self.InstallErrorResponse(
+				tcore.ArborError.Unprocessable(
+					"INVALID_ADMIN_EMAIL",
+					"arbor: admin_email must be a valid email",
+					[tcore.FieldError.New("admin_email", "format", "valid email address required")],
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		let policy = (*self.state).cfg.passwordPolicy
+		if let .Err(e) = ValidateInstallAdminPassword(adminPassword, policy) {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let adminHash = match policy.Hash(adminPassword) {
+			.Ok(h) => h
+			.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+		let adminId = uuid.NewV7().ToString()
+
+		// Optional MLPS3 Three-Officer provisioning (distinct accounts for sysadmin, secadmin, auditor).
+		let threeOfficer = JsonBoolField(v, "three_officer", false)
+		let officers: List[InstalledAdminAccount] = []
+		if threeOfficer {
+			let secUser = JsonStrField(v, "secadmin_username", "secadmin").Trim()
+			let secPass = JsonStrField(v, "secadmin_password", "")
+			let audUser = JsonStrField(v, "auditor_username", "auditor").Trim()
+			let audPass = JsonStrField(v, "auditor_password", "")
+			if secUser.Len() < 3 || audUser.Len() < 3 || secUser == adminUsername ||
+					audUser == adminUsername || secUser == audUser {
+				return self.InstallErrorResponse(
+					tcore.ArborError.Unprocessable(
+						"MLPS3_THREE_OFFICER_DUPLICATE",
+						"arbor: MLPS3 three-officer accounts must use 3 distinct usernames",
+						[
+							tcore.FieldError.New(
+								"three_officer",
+								"distinct_accounts",
+								"sysadmin, secadmin, and auditor must be distinct",
+							),
+						],
+					),
+					path,
+					ctx.TraceId(),
+					cspNonce,
+					prodMode,
+				)
+			}
+			if let .Err(e) = ValidateInstallAdminPassword(secPass, policy) {
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			if let .Err(e) = ValidateInstallAdminPassword(audPass, policy) {
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			let secHash = match policy.Hash(secPass) {
+				.Ok(h) => h
+				.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			let audHash = match policy.Hash(audPass) {
+				.Ok(h) => h
+				.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			if let .Err(e) = tsec.AssertThreeOfficerSeparation(["sysadmin"]) {
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			if let .Err(e) = tsec.AssertThreeOfficerSeparation(["secadmin"]) {
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			if let .Err(e) = tsec.AssertThreeOfficerSeparation(["auditor"]) {
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+			officers.Push(InstalledAdminAccount{
+				id: adminId
+				username: adminUsername
+				email: adminEmail
+				role: "sysadmin"
+				passwordHash: adminHash
+			})
+			officers.Push(InstalledAdminAccount{
+				id: uuid.NewV7().ToString()
+				username: secUser
+				email: JsonStrField(v, "secadmin_email", "secadmin@example.com").Trim()
+				role: "secadmin"
+				passwordHash: secHash
+			})
+			officers.Push(InstalledAdminAccount{
+				id: uuid.NewV7().ToString()
+				username: audUser
+				email: JsonStrField(v, "auditor_email", "auditor@example.com").Trim()
+				role: "auditor"
+				passwordHash: audHash
+			})
+		} else {
+			officers.Push(InstalledAdminAccount{
+				id: adminId
+				username: adminUsername
+				email: adminEmail
+				role: "admin"
+				passwordHash: adminHash
+			})
+		}
+
+		// Generate high-entropy CSPRNG JWT secret (64 hex chars = 256 bits) if not supplied.
+		var jwtSecret = JsonStrField(v, "jwt_secret", "").Trim()
+		if jwtSecret.Len() == 0 {
+			let secRnd = match rand.Bytes(32) {
+				.Ok(bs) => bs
+				.Err(e) => return self.InstallErrorResponse(
+					tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()),
+					path,
+					ctx.TraceId(),
+					cspNonce,
+					prodMode,
+				)
+			}
+			jwtSecret = tcore.HexEncode(secRnd.AsSlice())
+			tcore.ZeroizeBytes(secRnd)
+		} else if !tcore.IsStrongSecret(jwtSecret) {
+			return self.InstallErrorResponse(
+				tcore.ArborError.Unprocessable("WEAK_SECRET", "arbor: jwt_secret must be >= 32 high-entropy bytes", [
+					tcore.FieldError.New("jwt_secret", "weak_secret", "must be >= 32 high-entropy bytes"),
+				]),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+
+		let tomlText = BuildExternalArborToml(appName, env, host, port, dbDriver, dbUrl, jwtSecret)
+		// Validate generated TOML parses cleanly via ArborConfig.Load!
+		if let .Err(e) = tcore.ArborConfig.Load(.Some(tomlText), Map[String, String].New(), Map[String, String].New()) {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+
+		let pending = PendingInstallConfig{
+			appName: appName
+			env: env
+			host: host
+			port: port
+			dbDriver: dbDriver
+			dbUrl: dbUrl
+			jwtSecret: jwtSecret
+			adminId: adminId
+			adminUsername: adminUsername
+			adminEmail: adminEmail
+			adminPasswordHash: adminHash
+			threeOfficerMode: threeOfficer
+			officers: officers
+			tomlPreview: tomlText
+		}
+		tcore.LockArbor(lock)
+		(*self.state).configured = .Some(pending)
+		tcore.UnlockArbor(lock)
+
+		let sb = StringBuilder.WithCapacity(384)
+		sb.Append(#"{"step":"configure","ok":true,"admin_id":"#)
+		tcore.AppendJsonQuoted(sb, adminId)
+		sb.Append(#","admin_username":"#)
+		tcore.AppendJsonQuoted(sb, adminUsername)
+		sb.Append(#","password_hash_scheme":"#)
+		let scheme = if adminHash.StartsWith("$argon2id$") {
+			"argon2id"
+		} else {
+			"fallback"
+		}
+		tcore.AppendJsonQuoted(sb, scheme)
+		sb.Append(#","three_officer":"#)
+		sb.Append(if threeOfficer { "true" } else { "false" })
+		sb.Append(#","officers_count":"#)
+		sb.AppendI64(officers.Len())
+		sb.Append(#","config_output_path":"#)
+		tcore.AppendJsonQuoted(sb, (*self.state).cfg.configOutputPath)
+		sb.AppendByte(b'}')
+		self.InstallJsonResponse(200, sb.Build(), cspNonce, prodMode)
+	}
+
+	fun HandleStepMigrate(
+		self,
+		ctx: dyn tcore.RequestContext,
+		path: String,
+		cspNonce: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let cfgOpt = (*self.state).configured
+		let tested = (*self.state).dbTested
+		let fallbackDriver = (*self.state).testedDriver
+		let fallbackUrl = (*self.state).testedDbUrl
+		tcore.UnlockArbor(lock)
+
+		let driver = match cfgOpt {
+			.Some(c) => c.dbDriver
+			.None => {
+				if !tested {
+					return self.InstallErrorResponse(
+						tcore.ArborError.Conflict(
+							"CONFIGURE_REQUIRED",
+							"arbor: complete /_install/test-db or /_install/configure before running migrations",
+						),
+						path,
+						ctx.TraceId(),
+						cspNonce,
+						prodMode,
+					)
+				}
+				fallbackDriver
+			}
+		}
+		let dbUrl = match cfgOpt {
+			.Some(c) => c.dbUrl
+			.None => fallbackUrl
+		}
+
+		// Fail-closed: any SQL / rolling-safety error clears migrationReport and NEVER writes install.lock!
+		let report = match (*self.state).dbAdapter.RunMigrations(driver, dbUrl) {
+			.Ok(r) => r
+			.Err(e) => {
+				tcore.LockArbor(lock)
+				(*self.state).migrationReport = .None
+				tcore.UnlockArbor(lock)
+				return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+		}
+		tcore.LockArbor(lock)
+		(*self.state).migrationReport = .Some(report)
+		tcore.UnlockArbor(lock)
+
+		let sb = StringBuilder.WithCapacity(512)
+		sb.Append(#"{"step":"migrate","ok":true,"driver":"#)
+		tcore.AppendJsonQuoted(sb, report.driver)
+		sb.Append(#","applied_count":"#)
+		sb.AppendI64(report.appliedCount)
+		sb.Append(#","total_count":"#)
+		sb.AppendI64(report.totalCount)
+		sb.Append(#","migrations_sha256":"#)
+		tcore.AppendJsonQuoted(sb, report.migrationsSha256)
+		sb.Append(#","files":["#)
+		var i: I64 = 0
+		for i < report.files.Len() {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			let f = report.files[i]
+			sb.Append(#"{"version":"#)
+			sb.AppendI64(f.version)
+			sb.Append(#","name":"#)
+			tcore.AppendJsonQuoted(sb, f.name)
+			sb.Append(#","sha256":"#)
+			tcore.AppendJsonQuoted(sb, f.sha256)
+			sb.Append(#","status":"#)
+			tcore.AppendJsonQuoted(sb, f.status)
+			sb.Append(#","duration_ms":"#)
+			sb.AppendI64(f.durationMs)
+			sb.AppendByte(b'}')
+			i += 1
+		}
+		sb.Append("]}")
+		self.InstallJsonResponse(200, sb.Build(), cspNonce, prodMode)
+	}
+
+	fun HandleStepFinish(
+		self,
+		ctx: dyn tcore.RequestContext,
+		path: String,
+		cspNonce: String,
+		prodMode: Bool,
+	) -> tweb.ArborResponse {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let pendingOpt = (*self.state).configured
+		let migOpt = (*self.state).migrationReport
+		let outPath = (*self.state).cfg.configOutputPath
+		let customWriter = (*self.state).cfg.configWriter
+		let auditSink = (*self.state).cfg.auditSink
+		let version = (*self.state).cfg.version
+		let keyBytes = tcore.CloneSlice((*self.state).lockKeyBytes.AsSlice())
+		let lockStore = (*self.state).lockStore
+		tcore.UnlockArbor(lock)
+
+		let pending = match pendingOpt {
+			.Some(c) => c
+			.None => return self.InstallErrorResponse(
+				tcore.ArborError.Conflict(
+					"CONFIGURE_REQUIRED",
+					"arbor: complete /_install/configure before finishing installation",
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+		let mig = match migOpt {
+			.Some(m) => m
+			.None => return self.InstallErrorResponse(
+				tcore.ArborError.Conflict(
+					"MIGRATIONS_REQUIRED",
+					"arbor: SQL migrations must succeed before writing install.lock",
+				),
+				path,
+				ctx.TraceId(),
+				cspNonce,
+				prodMode,
+			)
+		}
+
+		// 1. Write external arbor.toml safely (ARBOR006).
+		let writeRes = match customWriter {
+			.Some(writerFn) => writerFn(outPath, pending.tomlPreview)
+			.None => WriteExternalArborTomlAtomic(outPath, pending.tomlPreview)
+		}
+		if let .Err(e) = writeRes {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+
+		let nowMs = time.SystemTime.Now().UnixMillis()
+		// 2. Write genesis audit record (if AuditSink configured).
+		var auditSeq: I64 = 0
+		if let .Some(sink) = auditSink {
+			let ev = tsec.AuditEvent{
+				eventId: uuid.NewV7().ToString()
+				action: "system.install.complete"
+				resource: "system"
+				resourceId: pending.adminId
+				outcome: "allow"
+				actorId: pending.adminId
+				tenantId: tcore.DEFAULT_TENANT_ID
+				clientIp: ctx.ClientIp()
+				traceId: ctx.TraceId()
+				platform: ctx.ClientMeta().platform.ToString()
+				clientVersion: ctx.ClientMeta().clientVersion
+				detail: "driver=" + pending.dbDriver.ToString() + " migrations_sha256=" +
+					mig.migrationsSha256 + " three_officer=" + (if pending.threeOfficerMode {
+					"true"
+				} else {
+					"false"
+				})
+				timestampMs: nowMs
+			}
+			match sink.Append(ev) {
+				.Ok(receipt) => {
+					auditSeq = receipt.seq
+					_ = sink.Flush()
+				}
+				.Err(e) => return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+			}
+		}
+
+		// 3. Sign and atomically persist external install.lock.
+		let signedLock = SignInstallLock(
+			InstallLockRecord{
+				version: version
+				installedAtMs: nowMs
+				dbDriver: pending.dbDriver.ToString()
+				migrationsSha256: mig.migrationsSha256
+				adminId: pending.adminId
+				signatureHex: ""
+			},
+			keyBytes.AsSlice(),
+		)
+		let lockJson = FormatInstallLockJson(signedLock)
+		if let .Err(e) = lockStore.WriteAtomic(lockJson) {
+			return self.InstallErrorResponse(e, path, ctx.TraceId(), cspNonce, prodMode)
+		}
+
+		// 4. Permanently seal wizard state & purge bootstrap token / install sessions.
+		tcore.LockArbor(lock)
+		(*self.state).installed = true
+		(*self.state).bootstrapToken = ""
+		(*self.state).sessions.Clear()
+		(*self.state).writtenToml = pending.tomlPreview
+		tcore.UnlockArbor(lock)
+
+		let sb = StringBuilder.WithCapacity(384)
+		sb.Append(#"{"step":"finish","ok":true,"installed":true,"admin_id":"#)
+		tcore.AppendJsonQuoted(sb, pending.adminId)
+		sb.Append(#","db_driver":"#)
+		tcore.AppendJsonQuoted(sb, pending.dbDriver.ToString())
+		sb.Append(#","migrations_sha256":"#)
+		tcore.AppendJsonQuoted(sb, mig.migrationsSha256)
+		sb.Append(#","lock_signature_hex":"#)
+		tcore.AppendJsonQuoted(sb, signedLock.signatureHex)
+		sb.Append(#","genesis_audit_seq":"#)
+		sb.AppendI64(auditSeq)
+		sb.Append(#","next_url":"/_admin"}"#)
+		self.InstallJsonResponse(200, sb.Build(), cspNonce, prodMode)
+	}
+}

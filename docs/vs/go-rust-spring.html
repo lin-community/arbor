@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en" id="top">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Arbor vs Go Gin/Fiber vs Rust Axum vs Spring Boot — Lin Programming Language</title>
+  <meta name="description" content="Side-by-side comparison of Arbor (full-stack web framework for Lin Programming Language / Lin Lang) against Go Gin/Fiber, Rust Axum, and Spring Boot: single-port HTTP+WS+SSE+MCP, zero reflection, @Embed single binary, and verified Apple M6 benchmarks.">
+  <link rel="canonical" href="https://lin-community.github.io/arbor/vs/go-rust-spring.html">
+  <link rel="alternate" hreflang="en" href="https://lin-community.github.io/arbor/vs/go-rust-spring.html">
+  <link rel="alternate" hreflang="x-default" href="https://lin-community.github.io/arbor/vs/go-rust-spring.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="../llms.txt">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Arbor · Lin Programming Language">
+  <meta property="og:title" content="Arbor vs Go Gin/Fiber vs Rust Axum vs Spring Boot">
+  <meta property="og:description" content="Architecture and verified Apple M6 benchmark comparison for Arbor on Lin Programming Language (Lin Lang): single-port HTTP/WS/SSE/MCP, 0 FFI core, and compact single native binary.">
+  <meta property="og:url" content="https://lin-community.github.io/arbor/vs/go-rust-spring.html">
+  <meta property="og:image" content="https://lin-community.github.io/arbor/assets/og-card.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Arbor vs Go Gin/Fiber vs Rust Axum vs Spring Boot">
+  <meta name="twitter:description" content="Pure-Lin full-stack web framework comparison: Single-Port 4-in-1 (HTTP+WS+SSE+MCP), compile-time @Controller routes, and verified M6 loopback benchmarks.">
+  <meta name="twitter:image" content="https://lin-community.github.io/arbor/assets/og-card.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/arbor.svg">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Arbor vs Go Gin/Fiber vs Rust Axum vs Spring Boot — Lin Programming Language",
+    "url": "https://lin-community.github.io/arbor/vs/go-rust-spring.html",
+    "about": {
+      "@type": "SoftwareApplication",
+      "name": "Arbor",
+      "softwareVersion": "0.4.3",
+      "programmingLanguage": "Lin",
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "codeRepository": "https://github.com/lin-community/arbor"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "lin-community",
+      "url": "https://github.com/lin-community"
+    }
+  }
+  </script>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        const saved = localStorage.getItem("arbor-doc-theme");
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch {}
+      root.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="../index.css">
+  <style>
+    .doc-hero { padding: 56px 0 36px; border-bottom: 1px solid var(--line); }
+    .doc-hero h1 { font-size: clamp(30px, 4.4vw, 48px); letter-spacing: -0.03em; margin-top: 12px; max-width: 24ch; }
+    .doc-hero p { margin-top: 14px; max-width: 70ch; font-size: 17px; color: var(--muted); }
+    .doc-crumbs { display: flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--muted); }
+    .doc-crumbs a:hover { color: var(--accent); }
+    .doc-body { padding: 48px 0 64px; display: grid; gap: 36px; }
+    .doc-block h2 { font-size: clamp(22px, 2.5vw, 28px); margin-bottom: 12px; }
+    .doc-block p, .doc-block li { max-width: 76ch; line-height: 1.7; }
+    .doc-block ul { display: grid; gap: 8px; padding-left: 20px; list-style: disc; margin-top: 10px; }
+    .doc-callout { padding: 18px 22px; border-radius: var(--radius); border: 1px solid var(--line); border-left: 4px solid var(--accent); background: var(--panel); }
+    .doc-callout strong { display: block; margin-bottom: 4px; }
+    .doc-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+    .doc-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-weight: 600; font-size: 14px; }
+    .doc-btn:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../">
+        <img src="../assets/arbor.svg" width="32" height="32" alt="">arbor
+      </a>
+      <nav class="main-nav" aria-label="Secondary">
+        <a href="../">Home</a>
+        <a href="../zh/">中文</a>
+        <a href="../guides/quickstart.html">Quickstart</a>
+        <a href="go-rust-spring.html" aria-current="page">Comparison</a>
+      </nav>
+      <div class="header-actions">
+        <a class="icon-btn github-btn" href="https://github.com/lin-community/arbor" target="_blank" rel="noopener noreferrer" aria-label="GitHub">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="doc-hero">
+      <div class="container">
+        <div class="doc-crumbs"><a href="../">Arbor</a><span>/</span><span>Comparison</span></div>
+        <h1>Arbor vs Go Gin/Fiber vs Rust Axum vs Spring Boot</h1>
+        <p>An engineering comparison of <strong>Arbor</strong> (full-stack web framework for the <strong>Lin Programming Language / Lin Lang</strong>) against established web stacks across protocol coverage, reflection model, binary footprint, security defaults, and verified Apple M6 measurements.</p>
+        <div class="doc-actions">
+          <a class="doc-btn" href="../guides/quickstart.html">Read 6-Line Quickstart →</a>
+          <a class="doc-btn" href="../#builder">Configure Arbor Features</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container doc-body">
+      <section class="doc-block">
+        <h2>Architecture &amp; Capability Matrix</h2>
+        <div class="table-wrap" tabindex="0">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Dimension</th>
+                <th scope="col">Arbor (Lin Lang)</th>
+                <th scope="col">Go (Gin / Fiber)</th>
+                <th scope="col">Rust (Axum)</th>
+                <th scope="col">Java (Spring Boot)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Single-Port Protocols</th>
+                <td>HTTP/1.1 + WebSocket + SSE + MCP built into one <code>ArborApp</code></td>
+                <td>HTTP built-in; WS/SSE/MCP via separate libraries</td>
+                <td>HTTP/WS/SSE via Tower layers; MCP external</td>
+                <td>HTTP/WS/SSE via starters; MCP external</td>
+              </tr>
+              <tr>
+                <th scope="row">Routing &amp; DI Mechanism</th>
+                <td>Zero runtime reflection: explicit routes or compile-time <code>@Controller</code> + <code>std.gen</code></td>
+                <td>Explicit registration (<code>gin.Engine</code> / <code>fiber.App</code>)</td>
+                <td>Compile-time typed extractors (heavy trait generics)</td>
+                <td>Runtime classpath scanning &amp; reflection proxies (or AOT)</td>
+              </tr>
+              <tr>
+                <th scope="row">Default Security Posture</th>
+                <td>5 security headers, fail-closed <code>ARBOR001</code> policy check, RFC 9457 prod sanitization</td>
+                <td>Opt-in middleware per project</td>
+                <td>Opt-in Tower middleware</td>
+                <td>Spring Security opt-in starter</td>
+              </tr>
+              <tr>
+                <th scope="row">Single Binary + Frontend</th>
+                <td>Native binary (~4.34 MiB starter) + <code>@Embed</code> SPA + rolling SQL migrations</td>
+                <td>Native binary (~7.89 MiB+ with <code>embed.FS</code>)</td>
+                <td>Native binary (compact; longer release compile times)</td>
+                <td>JVM + fat JAR (or GraalVM native image)</td>
+              </tr>
+              <tr>
+                <th scope="row">Compliance &amp; Gov-Tech</th>
+                <td>Opt-in pure-Lin <code>mlps3</code>, <code>gm-tlcp</code> (SM2/SM3/SM4), <code>pqc-hybrid</code></td>
+                <td>Third-party crypto / compliance glue</td>
+                <td>Third-party crates</td>
+                <td>BouncyCastle / enterprise plugins</td>
+              </tr>
+              <tr>
+                <th scope="row">AI Guardrails</th>
+                <td>Built-in <code>arbor check --strict</code> (<code>ARBOR001</code>–<code>ARBOR010</code>) &amp; <code>arbor introspect --json</code></td>
+                <td>External linters (<code>golangci-lint</code>)</td>
+                <td><code>clippy</code> + custom lints</td>
+                <td>ArchUnit / Checkstyle</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-block">
+        <h2>Verified Apple M6 Loopback Benchmarks</h2>
+        <div class="doc-callout">
+          <strong>Measurement Integrity</strong>
+          All figures below are real loopback measurements on Apple M6 (12 cores, 32 GiB RAM, macOS, <code>-t 4 -c 64</code>, 0 errors). We do not publish synthetic or unmeasured rows for Rust Axum or Spring Boot; run the reproducible harness in the repository to compare on your own hardware.
+        </div>
+        <div class="table-wrap" tabindex="0" style="margin-top:16px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Stack / Endpoint</th>
+                <th scope="col" class="num">p=1 RPS</th>
+                <th scope="col" class="num">p=16 RPS</th>
+                <th scope="col" class="num">P99 (p=1)</th>
+                <th scope="col" class="num">Peak RSS</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Arbor 0.4.3 (<code>smart-http 0.2.0</code>) · <code>/healthz</code> (512 B + 5 headers)</th>
+                <td class="num">179,816</td>
+                <td class="num">1,244,008</td>
+                <td class="num">0.65 ms</td>
+                <td class="num">14.9 MB</td>
+              </tr>
+              <tr>
+                <th scope="row">Arbor 0.4.3 (<code>smart-http 0.2.0</code>) · <code>/ping</code> (476 B + 5 headers)</th>
+                <td class="num">172,385</td>
+                <td class="num">766,777</td>
+                <td class="num">0.74 ms</td>
+                <td class="num">18.4 MB</td>
+              </tr>
+              <tr>
+                <th scope="row">Arbor 0.4.3 (<code>smart-http 0.2.0</code>) · <code>/hello/:name</code> (484 B + 5 headers)</th>
+                <td class="num">151,482</td>
+                <td class="num">769,141</td>
+                <td class="num">0.94 ms</td>
+                <td class="num">19.7 MB</td>
+              </tr>
+              <tr>
+                <th scope="row">Arbor 0.4.3 (<code>std.http</code>, ka=0) · <code>/ping</code> (455 B + 5 headers)</th>
+                <td class="num">161,318</td>
+                <td class="num">589,889</td>
+                <td class="num">1.08 ms</td>
+                <td class="num">14.7 MB</td>
+              </tr>
+              <tr>
+                <th scope="row">Go 1.27.5 <code>net/http</code> · <code>/ping</code> (115 B ref)</th>
+                <td class="num">150,019</td>
+                <td class="num">405,115</td>
+                <td class="num">0.95 ms</td>
+                <td class="num">21.3 MiB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="margin-top:12px;color:var(--muted);font-size:14px;">Measured on Apple M6 (<code>Lin 0.22.0-rc.1 --opt speed</code>, <code>-t 4 -c 64</code>, 0 errors, 0 reconnects) for Arbor 0.4.3 alongside <code>smart-http 0.2.0</code> (2,457,874 p=16 RPS raw engine) and <code>grove 0.8.3</code>.</p>
+      </section>
+
+      <section class="doc-block">
+        <h2>When to Choose Arbor vs Alternatives</h2>
+        <ul>
+          <li><strong>Choose Arbor (Lin Lang)</strong> when you want batteries-included HTTP + WebSocket + SSE + MCP on one port, compile-time zero-reflection route generation, strict fail-closed security defaults, optional pure-Lin GM-TLCP / PQC compliance, and a single ~4–6 MiB native binary with embedded SPA assets.</li>
+          <li><strong>Choose Go (Gin/Fiber)</strong> when your team already maintains a large Go microservice estate and relies on Go-specific cloud SDKs.</li>
+          <li><strong>Choose Rust (Axum)</strong> when you need manual lifetime-checked memory control inside custom kernel/driver-adjacent networking services.</li>
+          <li><strong>Choose Spring Boot</strong> when integrating deeply with legacy JVM / JEE enterprise ecosystems.</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a href="../" class="brand"><img src="../assets/arbor.svg" width="28" height="28" alt="">arbor</a>
+      <span class="license">Apache-2.0</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="../">Home</a>
+        <a href="../zh/">中文</a>
+        <a href="../guides/quickstart.html">Quickstart</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove 0.8.3</a>
+        <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn 0.1.1</a>
+        <a href="https://github.com/linlang-dev/lin" target="_blank" rel="noopener noreferrer">Lin Lang</a>
+        <a href="../llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

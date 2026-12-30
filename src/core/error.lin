@@ -3,7 +3,7 @@
 import std.strings
 
 /// Semantic version of the `arbor` framework aligned with `lin.toml`.
-pub const VERSION: String = "0.4.1"
+pub const VERSION: String = "0.4.3"
 
 /// Canonical RFC 9457 media type for `arbor` API errors.
 pub const PROBLEM_JSON_CONTENT_TYPE: String = "application/problem+json; charset=utf-8"
@@ -327,24 +327,66 @@ def ProblemDetail {
 	}
 }
 
+fun ContainsAsciiCI(haystack: Slice[U8], lowerNeedle: Slice[U8]) -> Bool {
+	let hLen = haystack.Len()
+	let nLen = lowerNeedle.Len()
+	if nLen == 0 {
+		return true
+	}
+	if hLen < nLen {
+		return false
+	}
+	let first = lowerNeedle[0]
+	let lim = hLen - nLen
+	var i: I64 = 0
+	for i <= lim {
+		var c0 = haystack[i]
+		if c0 >= b'A' && c0 <= b'Z' {
+			c0 = c0 + 32u8
+		}
+		if c0 == first {
+			var j: I64 = 1
+			var ok = true
+			for j < nLen {
+				var cj = haystack[i + j]
+				if cj >= b'A' && cj <= b'Z' {
+					cj = cj + 32u8
+				}
+				if cj != lowerNeedle[j] {
+					ok = false
+					break
+				}
+				j += 1
+			}
+			if ok {
+				return true
+			}
+		}
+		i += 1
+	}
+	false
+}
+
 /// Returns `true` if `text` contains patterns that must never be exposed in production error bodies.
 pub fun ContainsSensitiveLeak(text: String) -> Bool {
-	let lower = text.ToAsciiLower()
-	if lower.Contains("select ") || lower.Contains("insert into") ||
-			lower.Contains("update ") || lower.Contains("delete from") {
+	let bs = text.Bytes()
+	if ContainsAsciiCI(bs, b"select ") || ContainsAsciiCI(bs, b"insert into") ||
+			ContainsAsciiCI(bs, b"update ") || ContainsAsciiCI(bs, b"delete from") {
 		return true
 	}
-	if lower.Contains("syntax error at or near") || lower.Contains("sqlstate") || lower.Contains("_arbor_") {
+	if ContainsAsciiCI(bs, b"syntax error at or near") || ContainsAsciiCI(bs, b"sqlstate") ||
+			ContainsAsciiCI(bs, b"_arbor_") {
 		return true
 	}
-	if lower.Contains("password=") || lower.Contains("secret=") || lower.Contains("bearer ") ||
-			lower.Contains("postgres://") || lower.Contains("mysql://") {
+	if ContainsAsciiCI(bs, b"password=") || ContainsAsciiCI(bs, b"secret=") ||
+			ContainsAsciiCI(bs, b"bearer ") || ContainsAsciiCI(bs, b"postgres://") ||
+			ContainsAsciiCI(bs, b"mysql://") {
 		return true
 	}
-	if lower.Contains("stack trace") || lower.Contains("panic:") || lower.Contains(".lin:") {
+	if ContainsAsciiCI(bs, b"stack trace") || ContainsAsciiCI(bs, b"panic:") || ContainsAsciiCI(bs, b".lin:") {
 		return true
 	}
-	if ContainsIpv4Literal(lower) {
+	if ContainsIpv4Literal(text) {
 		return true
 	}
 	false

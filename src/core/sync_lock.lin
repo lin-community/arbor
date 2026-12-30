@@ -112,32 +112,43 @@ pub fun ZeroizeBytes(buf: List[U8]) {
 	}
 }
 
-/// Appends a JSON-escaped quoted string to `sb`.
+/// Appends a JSON-escaped quoted string to `sb` using fast span copying for plain strings.
 internal fun AppendJsonQuoted(sb: StringBuilder, s: String) {
 	sb.AppendByte(b'"')
 	let bs = s.Bytes()
+	let n = bs.Len()
+	var spanStart: I64 = 0
 	var i: I64 = 0
-	for i < bs.Len() {
+	for i < n {
 		let b = bs[i]
-		if b == b'"' {
-			sb.Append(#"\""#)
-		} else if b == b'\\' {
-			sb.Append(#"\\"#)
-		} else if b == b'\n' {
-			sb.Append("\\n")
-		} else if b == b'\r' {
-			sb.Append("\\r")
-		} else if b == b'\t' {
-			sb.Append("\\t")
-		} else if b < 0x20u8 {
-			let v = b as I64
-			sb.Append("\\u00")
-			sb.AppendByte(HEX_LOWER[(v >> 4) & 0x0F])
-			sb.AppendByte(HEX_LOWER[v & 0x0F])
-		} else {
-			sb.AppendByte(b)
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > spanStart {
+				sb.Append(s.Slice(spanStart, i))
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else {
+				let v = b as I64
+				sb.Append("\\u00")
+				sb.AppendByte(HEX_LOWER[(v >> 4) & 0x0F])
+				sb.AppendByte(HEX_LOWER[v & 0x0F])
+			}
+			spanStart = i + 1
 		}
 		i += 1
+	}
+	if spanStart == 0 {
+		sb.Append(s)
+	} else if spanStart < n {
+		sb.Append(s.Slice(spanStart, n))
 	}
 	sb.AppendByte(b'"')
 }

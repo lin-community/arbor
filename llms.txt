@@ -211,28 +211,6 @@
 - `pub fun TrustedProxyResolver.ResolveClientIp(self, peerIp: String, xForwardedFor: Option[String]) -> String` — Resolves the trustworthy client IP given `peerIp` and optional `X-Forwarded-For` header.
 - `pub fun AsciiEqualFold(a: String, b: String) -> Bool` — Zero-allocation ASCII case-insensitive string equality check.
 - `pub fun LookupHeaderCI(headers: Map[String,String], name: String) -> Option[String]` — Case-insensitive HTTP header lookup helper (zero intermediate string or key-list allocations).
-- `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun ParamOr(self, name: String, fallback: String) -> String fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — 1. RequestContext DIP trait (Spec 86 §2.2).
-- `pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String` — Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
-- `pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String,String]` — Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
-- `pub struct ArborRequestContext { /* private fields */ }` — Thread-safe concrete `RequestContext` backed by RFC 9562 UUIDv7 trace IDs and monotonic deadlines.
-- `pub fun ArborRequestContext.New(peerIp: String, headers: Map[String,String], proxyResolver: TrustedProxyResolver, budget: time.Duration) -> ArborRequestContext` — Creates a new request context with a freshly generated RFC 9562 UUIDv7 trace ID and timeout budget.
-- `pub fun ArborRequestContext.SetParams(self, params: Map[String,String])` — Attaches matched route path parameters (e.g. from `:id` routes).
-- `pub fun ArborRequestContext.SetQueryParams(self, queryParams: Map[String,String])` — Attaches parsed URL query parameters.
-- `pub fun ArborRequestContext.SetActor(self, principal: Principal)` — Attaches an authenticated `Principal` and synchronizes `tenantId` from the principal.
-- `pub fun ArborRequestContext.SetTenantId(self, tenantId: String)` — Sets the active tenant ID on this context.
-- `pub fun ArborRequestContext.Cancel(self)` — Cancels this request context (idempotent).
-- `pub fun ArborRequestContext.TraceId(self) -> String`
-- `pub fun ArborRequestContext.TenantId(self) -> String`
-- `pub fun ArborRequestContext.ClientIp(self) -> String`
-- `pub fun ArborRequestContext.Actor(self) -> Option[Principal]`
-- `pub fun ArborRequestContext.RemainingBudget(self) -> time.Duration`
-- `pub fun ArborRequestContext.IsCanceled(self) -> Bool`
-- `pub fun ArborRequestContext.Header(self, name: String) -> Option[String]`
-- `pub fun ArborRequestContext.ClientMeta(self) -> ClientMeta`
-- `pub fun ArborRequestContext.Param(self, name: String) -> Option[String]`
-- `pub fun ArborRequestContext.ParamOr(self, name: String, fallback: String) -> String`
-- `pub fun ArborRequestContext.Query(self, name: String) -> Option[String]`
-- `pub fun ArborRequestContext.QueryOr(self, name: String, fallback: String) -> String`
 - `pub const VERSION: String` — Semantic version of the `arbor` framework aligned with `lin.toml`.
 - `pub const PROBLEM_JSON_CONTENT_TYPE: String` — Canonical RFC 9457 media type for `arbor` API errors.
 - `pub enum ArborErrorKind { BadRequest Unauthorized Forbidden NotFound MethodNotAllowed Conflict Unprocessable TooManyRequests PayloadTooLarge Internal ServiceUnavailable InvalidConfig Crypto Database Migration PolicyDenied AuditTampered }` — High-level classification of framework and domain errors.
@@ -320,6 +298,28 @@
 - `pub fun OptionalColumnsSql(dialect: migrate.SqlDialect, flags: OptionalColumnFlags) -> String` — Emits optional opt-in column SQL fragments (`@WithRemark`, `@WithStatus`, `@WithSort`, `@WithExt`).
 - `pub fun BaseIndexesSql(dialect: migrate.SqlDialect, tableName: String) -> Result[String,ArborError]` — Emits the default tenant+active index DDL (`idx_<table>_tenant_active (tenant_id, deleted_at, id DESC)`).
 - `pub fun UniqueActiveIndexSql(tableName: String, col: String) -> Result[String,ArborError]` — Emits a soft-delete-safe unique index template (`uk_<table>_tenant_<col> (tenant_id, <col>, deleted_at)`).
+- `pub trait RequestContext { fun TraceId(self) -> String fun TenantId(self) -> String fun ClientIp(self) -> String fun Actor(self) -> Option[Principal] fun RemainingBudget(self) -> time.Duration fun IsCanceled(self) -> Bool fun Header(self, name: String) -> Option[String] fun ClientMeta(self) -> ClientMeta fun Param(self, name: String) -> Option[String] fun ParamOr(self, name: String, fallback: String) -> String fun Query(self, name: String) -> Option[String] fun QueryOr(self, name: String, fallback: String) -> String }` — All receivers use `self` so `dyn RequestContext` dispatch is safe across goroutines.
+- `pub fun DecodeQueryComponent(raw: String, plusAsSpace: Bool) -> String` — Decodes a percent-encoded URL query component (`%XX` and optional `+` -> space).
+- `pub fun ParseUrlQueryParams(rawQuery: String) -> Map[String,String]` — Parses a URL query string (without leading `?`, e.g. `"page=2&sort=desc"`) into key/value pairs.
+- `pub struct ArborRequestContext { /* private fields */ }` — Thread-safe concrete `RequestContext` backed by RFC 9562 UUIDv7 trace IDs and monotonic deadlines.
+- `pub fun ArborRequestContext.New(peerIp: String, headers: Map[String,String], proxyResolver: TrustedProxyResolver, budget: time.Duration) -> ArborRequestContext` — Creates a new request context with a freshly generated RFC 9562 UUIDv7 trace ID and timeout budget.
+- `pub fun ArborRequestContext.SetParams(self, params: Map[String,String])` — Attaches matched route path parameters (e.g. from `:id` routes).
+- `pub fun ArborRequestContext.SetQueryParams(self, queryParams: Map[String,String])` — Attaches parsed URL query parameters.
+- `pub fun ArborRequestContext.SetActor(self, principal: Principal)` — Attaches an authenticated `Principal` and synchronizes `tenantId` from the principal.
+- `pub fun ArborRequestContext.SetTenantId(self, tenantId: String)` — Sets the active tenant ID on this context.
+- `pub fun ArborRequestContext.Cancel(self)` — Cancels this request context (idempotent).
+- `pub fun ArborRequestContext.TraceId(self) -> String`
+- `pub fun ArborRequestContext.TenantId(self) -> String`
+- `pub fun ArborRequestContext.ClientIp(self) -> String`
+- `pub fun ArborRequestContext.Actor(self) -> Option[Principal]`
+- `pub fun ArborRequestContext.RemainingBudget(self) -> time.Duration`
+- `pub fun ArborRequestContext.IsCanceled(self) -> Bool`
+- `pub fun ArborRequestContext.Header(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.ClientMeta(self) -> ClientMeta`
+- `pub fun ArborRequestContext.Param(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.ParamOr(self, name: String, fallback: String) -> String`
+- `pub fun ArborRequestContext.Query(self, name: String) -> Option[String]`
+- `pub fun ArborRequestContext.QueryOr(self, name: String, fallback: String) -> String`
 - `pub fun HexEncode(data: Slice[U8]) -> String` — Encodes raw bytes as lowercase hexadecimal.
 - `pub fun HexDecode(hex: String) -> Option[List[U8]]` — Decodes a hexadecimal string into bytes, returning `.None` on odd length or invalid hex digit.
 - `pub fun ConstantTimeBytesEq(a: Slice[U8], b: Slice[U8]) -> Bool` — Constant-time comparison of two byte slices.
@@ -664,7 +664,25 @@ Opt-in AI inference adapter (`--features ai`) implementing `AiProvider` DIP over
 - `pub fun FeaturesModuleActive() -> Bool` — Returns `true` when the `arbor.features` module is linked.
 
 ## Module `arbor.install` [Requires: `HAS_FS`]
-5-layer hardened ThinkPHP-style `/_install` graphical & Sans-IO JSON installation wizard.
+Cryptographic signing, validation, TOML escaping, cookie, JSON, and HTML helpers for `/_install`.
+- `pub fun GenerateInstallBootstrapToken() -> Result[String,tcore.ArborError]` — Generates a 128-bit CSPRNG bootstrap token formatted as 32 lowercase hexadecimal characters.
+- `pub fun ValidateExternalFilePath(rawPath: String, label: String) -> Result[String,tcore.ArborError]` — Validates an external output path (`arbor.toml` / `install.lock`), rejecting traversal, NUL, and control characters.
+- `pub fun EscapeTomlString(s: String) -> String` — Escapes a string value safely for TOML double-quoted strings (prevents TOML injection).
+- `pub fun SignInstallLock(rec: InstallLockRecord, signingKey: Slice[U8]) -> InstallLockRecord` — Signs an `InstallLockRecord` using HMAC-SHA256 over its canonical fields.
+- `pub fun FormatInstallLockJson(rec: InstallLockRecord) -> String` — Serializes a signed `InstallLockRecord` to deterministic JSON.
+- `pub fun VerifyInstallLock(raw: String, signingKey: Slice[U8]) -> Result[InstallLockRecord,tcore.ArborError]` — Parses and cryptographically verifies an `install.lock` payload in constant time.
+- `pub fun ValidateInstallAdminPassword(password: String, policy: tsec.PasswordPolicy) -> Result[Unit,tcore.ArborError]` — Validates administrator password against MLPS3 complexity AND common weak-password blocklist.
+- `pub fun ValidateInstallDbUrl(driver: tcore.DbDriverKind, dbUrl: String) -> Result[Unit,tcore.ArborError]` — Validates a database URL against the selected driver and blocks control-character / CRLF injection.
+- `pub fun BuildExternalArborToml(appName: String, env: tcore.AppEnv, host: String, port: I64, dbDriver: tcore.DbDriverKind, dbUrl: String, jwtSecret: String) -> String` — Builds a strictly escaped external `arbor.toml` file (ARBOR006 compliant).
+- `pub fun InstallWizard.New(cfg: InstallWizardConfig, lockStore: dyn InstallLockStore, dbAdapter: dyn InstallDbAdapter) -> Result[InstallWizard,tcore.ArborError]` — Constructs a new `InstallWizard` with a pluggable `InstallLockStore` and `InstallDbAdapter`.
+- `pub fun InstallWizard.BootstrapToken(self) -> String` — Returns the active one-time bootstrap token while uninstalled (empty string once locked).
+- `pub fun InstallWizard.IsTokenLocked(self) -> Bool` — Returns `true` if the bootstrap token has been locked out after repeated failures.
+- `pub fun InstallWizard.WrittenToml(self) -> String` — Returns the last generated external `arbor.toml` text (for inspection/tests).
+- `pub fun InstallWizard.LockStatus(self) -> InstallLockStatus` — Verifies the current external `install.lock` state (Unlocked / Locked / Tampered).
+- `pub fun InstallWizard.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse` — Dispatches any `/_install` or `/_install/*` request through all 5 defense layers.
+- `pub fun InstallWizard.DispatchInstall(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse`
+- `pub fun InstallWizard.IsInstalled(self) -> Bool`
+- `pub fun InstallWizard.LockStatusLabel(self) -> String`
 - `pub const DEFAULT_INSTALL_MAX_TOKEN_FAILURES: I64` — Default maximum consecutive invalid bootstrap token attempts before locking installation.
 - `pub const INSTALL_SESSION_COOKIE: String` — Cookie names used exclusively by the `/_install` wizard (`Path=/_install`).
 - `pub const INSTALL_CSRF_COOKIE: String` — Cookie names used exclusively by the `/_install` wizard (`Path=/_install`).
@@ -689,24 +707,6 @@ Opt-in AI inference adapter (`--features ai`) implementing `AiProvider` DIP over
 - `pub struct InstalledAdminAccount { pub id: String pub username: String pub email: String pub role: String pub passwordHash: String }` — Optional three-officer administrator records provisioned when MLPS3 mode is enabled in `/_install`.
 - `pub struct InstallWizardConfig { pub appName: String pub version: String pub env: tcore.AppEnv pub bootstrapToken: String pub lockSigningKey: String pub configOutputPath: String pub configWriter: Option[Func(String,String)->Result[Unit,tcore.ArborError]] pub auditSink: Option[dyn tsec.AuditSink] pub maxTokenFailures: I64 pub passwordPolicy: tsec.PasswordPolicy pub cookieSecure: Bool }` — Configuration for `InstallWizard`.
 - `pub struct InstallWizard { /* private fields */ }` — 5-layer hardened `/_install` wizard controller mountable on `ArborApp`.
-- `pub fun GenerateInstallBootstrapToken() -> Result[String,tcore.ArborError]` — Generates a 128-bit CSPRNG bootstrap token formatted as 32 lowercase hexadecimal characters.
-- `pub fun ValidateExternalFilePath(rawPath: String, label: String) -> Result[String,tcore.ArborError]` — Validates an external output path (`arbor.toml` / `install.lock`), rejecting traversal, NUL, and control characters.
-- `pub fun EscapeTomlString(s: String) -> String` — Escapes a string value safely for TOML double-quoted strings (prevents TOML injection).
-- `pub fun SignInstallLock(rec: InstallLockRecord, signingKey: Slice[U8]) -> InstallLockRecord` — Signs an `InstallLockRecord` using HMAC-SHA256 over its canonical fields.
-- `pub fun FormatInstallLockJson(rec: InstallLockRecord) -> String` — Serializes a signed `InstallLockRecord` to deterministic JSON.
-- `pub fun VerifyInstallLock(raw: String, signingKey: Slice[U8]) -> Result[InstallLockRecord,tcore.ArborError]` — Parses and cryptographically verifies an `install.lock` payload in constant time.
-- `pub fun ValidateInstallAdminPassword(password: String, policy: tsec.PasswordPolicy) -> Result[Unit,tcore.ArborError]` — Validates administrator password against MLPS3 complexity AND common weak-password blocklist.
-- `pub fun ValidateInstallDbUrl(driver: tcore.DbDriverKind, dbUrl: String) -> Result[Unit,tcore.ArborError]` — Validates a database URL against the selected driver and blocks control-character / CRLF injection.
-- `pub fun InstallWizard.New(cfg: InstallWizardConfig, lockStore: dyn InstallLockStore, dbAdapter: dyn InstallDbAdapter) -> Result[InstallWizard,tcore.ArborError]` — Constructs a new `InstallWizard` with a pluggable `InstallLockStore` and `InstallDbAdapter`.
-- `pub fun InstallWizard.BootstrapToken(self) -> String` — Returns the active one-time bootstrap token while uninstalled (empty string once locked).
-- `pub fun InstallWizard.IsTokenLocked(self) -> Bool` — Returns `true` if the bootstrap token has been locked out after repeated failures.
-- `pub fun InstallWizard.WrittenToml(self) -> String` — Returns the last generated external `arbor.toml` text (for inspection/tests).
-- `pub fun InstallWizard.LockStatus(self) -> InstallLockStatus` — Verifies the current external `install.lock` state (Unlocked / Locked / Tampered).
-- `pub fun InstallWizard.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse` — Dispatches any `/_install` or `/_install/*` request through all 5 defense layers.
-- `pub fun BuildExternalArborToml(appName: String, env: tcore.AppEnv, host: String, port: I64, dbDriver: tcore.DbDriverKind, dbUrl: String, jwtSecret: String) -> String` — Builds a strictly escaped external `arbor.toml` file (ARBOR006 compliant).
-- `pub fun InstallWizard.DispatchInstall(self, ctx: dyn tcore.RequestContext, method: String, path: String, body: String, prodMode: Bool) -> tweb.ArborResponse`
-- `pub fun InstallWizard.IsInstalled(self) -> Bool`
-- `pub fun InstallWizard.LockStatusLabel(self) -> String`
 - `pub struct FileInstallLockStore { /* private fields */ }` — Atomic temp+rename `InstallLockStore` backed by the host filesystem (`BuildTarget.HAS_FS`).
 - `pub fun FileInstallLockStore.New(lockPath: String) -> Result[FileInstallLockStore,tcore.ArborError]` — Creates a `FileInstallLockStore` for `lockPath` after rejecting path traversal and control bytes.
 - `pub fun FileInstallLockStore.Path(self) -> String` — Returns the validated path of the lock file.
@@ -917,6 +917,19 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun FormatSseFrame(eventName: String, id: String, data: String, retryMs: I64) -> Result[String,tcore.ArborError]` — Formats an SSE event safely via `grove.web.FormatSseEvent` (blocks CR/LF injection).
 - `pub fun SseHeartbeatFrame() -> String` — Returns the canonical 15-second SSE keep-alive heartbeat comment line.
 - `pub fun RenderDevToolbar(traceId: String, routePath: String, queryCount: I64, envName: String) -> String` — Renders the development diagnostic toolbar injected into HTML pages during dev/test builds.
+- `pub fun ArborApp.WsRoutes(self) -> List[WsRouteMeta]` — Returns a snapshot of all registered WebSocket endpoint metadata.
+- `pub fun ArborApp.RegisterRoute(self, meta: RouteMeta, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route and enforces `ARBOR001` (no unprotected state-changing route)
+- `pub fun ArborApp.RegisterStaticDir(self, urlPrefix: String, rootDir: String, cacheControl: String) -> Result[Unit,tcore.ArborError]` — Mounts a zero-copy static file directory under `urlPrefix` (e.g. `"/assets"` -> `"./public/assets"`).
+- `pub fun ArborApp.Routes(self) -> List[RouteMeta]` — Returns a snapshot of all explicitly registered route metadata.
+- `pub fun ArborApp.OpenApiJson(self) -> Result[String,tcore.ArborError]` — Renders deterministic OpenAPI 3.1.0 JSON for all registered routes, schemas, and RFC 9457 errors.
+- `pub fun ArborApp.MetricsText(self) -> String` — Renders Prometheus text exposition metrics (`/metrics`).
+- `pub fun ArborApp.IntrospectJson(self) -> String` — Renders deterministic `arbor introspect --json` architecture graph for AI agents.
+- `pub fun ArborApp.Config(self) -> tcore.ArborConfig` — Returns a copy of this application's `ArborConfig`.
+- `pub fun ArborApp.RegisterRouteWithMiddlewares(self, meta: RouteMeta, middlewares: List[ArborMiddleware], handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route wrapped with `middlewares` (outermost first), enforcing `ARBOR001`.
+- `pub fun ArborApp.TryFastProbe(self, method: String, path: String) -> Option[ArborResponse]` — Fast-path operational probe bypass for `GET /healthz` and `GET /readyz`.
+- `pub fun ArborApp.DispatchRequest(self, req: ArborRequest) -> ArborResponse` — Dispatches a 100% Sans-IO `ArborRequest` without requiring OS sockets or thread-local state.
+- `pub fun ArborApp.DispatchJson(self, reqJson: String) -> String` — 100% Sans-IO JSON-marshalled dispatch entry (`DispatchJson(reqJson) -> respJson`)
+- `pub fun ArborApp.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, rawPath: String, body: String) -> ArborResponse` — Dispatches an HTTP request across built-in operational endpoints (`/_install`, `/_docs`, `/healthz`,
 - `pub fun ArborApp.Default() -> Result[ArborApp,tcore.ArborError]` — Creates a new `ArborApp` with secure development defaults (`ArborConfig.Default()`).
 - `pub fun ArborApp.New(cfg: tcore.ArborConfig) -> Result[ArborApp,tcore.ArborError]` — Creates a new `ArborApp` with built-in Prometheus metrics registry and `Starting` lifecycle state.
 - `pub fun ArborApp.MountInstallWizard(self, wizard: dyn InstallRouteHandler)` — Mounts a 5-layer hardened `/_install` wizard (`arbor.install.InstallWizard`) on this `ArborApp`.
@@ -941,19 +954,6 @@ Compile-time zero-reflection `@Attribute` annotations for `arbor` controllers, H
 - `pub fun ArborApp.Ws(self, path: String, authMode: EndpointAuthMode, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port RFC 6455 WebSocket endpoint with explicit fail-closed `EndpointAuthMode` (`ARBOR001`).
 - `pub fun ArborApp.WsPublic(self, path: String, publicReason: String, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers an explicitly public single-port WebSocket endpoint with mandatory audit `publicReason` (`ARBOR001`).
 - `pub fun ArborApp.WsWithOptions(self, path: String, authMode: EndpointAuthMode, opts: WsRouteOptions, handler: WsHandler) -> Result[Unit,tcore.ArborError]` — Registers a single-port WebSocket endpoint with custom subprotocol, Origin allowlist, and frame cap (`ARBOR001`).
-- `pub fun ArborApp.WsRoutes(self) -> List[WsRouteMeta]` — Returns a snapshot of all registered WebSocket endpoint metadata.
-- `pub fun ArborApp.RegisterRoute(self, meta: RouteMeta, handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route and enforces `ARBOR001` (no unprotected state-changing route)
-- `pub fun ArborApp.RegisterStaticDir(self, urlPrefix: String, rootDir: String, cacheControl: String) -> Result[Unit,tcore.ArborError]` — Mounts a zero-copy static file directory under `urlPrefix` (e.g. `"/assets"` -> `"./public/assets"`).
-- `pub fun ArborApp.Routes(self) -> List[RouteMeta]` — Returns a snapshot of all explicitly registered route metadata.
-- `pub fun ArborApp.OpenApiJson(self) -> Result[String,tcore.ArborError]` — Renders deterministic OpenAPI 3.1.0 JSON for all registered routes, schemas, and RFC 9457 errors.
-- `pub fun ArborApp.MetricsText(self) -> String` — Renders Prometheus text exposition metrics (`/metrics`).
-- `pub fun ArborApp.IntrospectJson(self) -> String` — Renders deterministic `arbor introspect --json` architecture graph for AI agents.
-- `pub fun ArborApp.Config(self) -> tcore.ArborConfig` — Returns a copy of this application's `ArborConfig`.
-- `pub fun ArborApp.RegisterRouteWithMiddlewares(self, meta: RouteMeta, middlewares: List[ArborMiddleware], handler: ArborHandler) -> Result[Unit,tcore.ArborError]` — Explicitly registers a route wrapped with `middlewares` (outermost first), enforcing `ARBOR001`.
-- `pub fun ArborApp.TryFastProbe(self, method: String, path: String) -> Option[ArborResponse]` — Fast-path operational probe bypass for `GET /healthz` and `GET /readyz`.
-- `pub fun ArborApp.DispatchRequest(self, req: ArborRequest) -> ArborResponse` — Dispatches a 100% Sans-IO `ArborRequest` without requiring OS sockets or thread-local state.
-- `pub fun ArborApp.DispatchJson(self, reqJson: String) -> String` — 100% Sans-IO JSON-marshalled dispatch entry (`DispatchJson(reqJson) -> respJson`)
-- `pub fun ArborApp.Dispatch(self, ctx: dyn tcore.RequestContext, method: String, rawPath: String, body: String) -> ArborResponse` — Dispatches an HTTP request across built-in operational endpoints (`/_install`, `/_docs`, `/healthz`,
 - `pub fun BuildOpenApiJson(appName: String, version: String, routes: List[RouteMeta]) -> Result[String,tcore.ArborError]` — Builds a validated OpenAPI 3.1.0 JSON specification from registered `ArborApp` routes.
 - `pub fun BuildOpenApiJsonFull(appName: String, version: String, routes: List[RouteMeta], schemas: List[ApiSchemaSpec], errorCodes: List[ErrorCodeSpec]) -> Result[String,tcore.ArborError]` — Builds a full OpenAPI 3.1.0 JSON specification including `components.schemas` (`*Req`/`*Query`/`*Resp` + RFC 9457 `ProblemDetail`),
 - `pub fun ArborApp.MountMcp(self, path: String, mcpServer: mcp.McpServer, authMode: EndpointAuthMode) -> Result[Unit,tcore.ArborError]` — Mounts `mcpServer` at `path` (e.g. `"/mcp"`) on the SAME `ArborApp` port with fail-closed

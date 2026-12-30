@@ -1,6 +1,6 @@
-# arbor 0.4.1 — Complete AI-Native Cookbook (`llms-full.txt`)
+# arbor 0.4.3 — Complete AI-Native Cookbook (`llms-full.txt`)
 
-> Zero-hallucination, copy-paste-ready reference for `lin-community/arbor` (`v0.4.1`, `Lin >= 0.22.0-rc.1`).
+> Zero-hallucination, copy-paste-ready reference for `lin-community/arbor` (`v0.4.3`, `Lin >= 0.22.0-rc.1`).
 > Every API below maps verbatim to verified exports in `arbor/src/`.
 
 ## 0. Lin Language Guardrails (Never Hallucinate)
@@ -20,7 +20,7 @@ lin = ">=0.22.0-rc.1"
 entry = "src"
 
 [dependencies]
-arbor = { pkg = "lin-community/arbor", version = "0.4.1" }
+arbor = { pkg = "lin-community/arbor", version = "0.4.3" }
 # Optional presets:
 # features = ["starter", "lego"]   # + validator, captcha, authz, webhook, queue, i18n, report
 # features = ["pro"]               # + redis, s3, otel, ck, jobs, ai, kb, smtp, micro
@@ -130,7 +130,7 @@ fun MountRealtimeAndAi(app: arbor.ArborApp) -> Unit ! arbor.ArborError {
 
 	// 3. Single-port MCP Streamable HTTP / JSON-RPC 2.0 + SSE tool server
 	let mcpSrv = mcp.McpServer.New(
-		mcp.Implementation{ name: "orders-mcp"; version: "0.4.1" },
+		mcp.Implementation{ name: "orders-mcp"; version: "0.4.3" },
 		mcp.McpLimits.Default(),
 	)
 	try mcpSrv.RegisterTool(mcp.ToolDef{

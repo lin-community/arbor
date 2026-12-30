@@ -1,0 +1,431 @@
+//! `ArborApp` route/static registration, OpenAPI/Metrics/Introspect renderers, and top-level dispatch entrypoints.
+
+import arbor.core as tcore
+import std.json
+import std.strings
+import std.time
+
+def ArborApp {
+	/// Returns a snapshot of all registered WebSocket endpoint metadata.
+	pub fun WsRoutes(self) -> List[WsRouteMeta] {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let out = List[WsRouteMeta].WithCapacity((*self.state).wsRoutes.Len())
+		var i: I64 = 0
+		for i < (*self.state).wsRoutes.Len() {
+			out.Push((*self.state).wsRoutes[i].meta)
+			i += 1
+		}
+		out
+	}
+
+	internal fun MatchWsRoute(self, path: String) -> ?struct(RegisteredWsRoute, ?Map[String, String]) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		if let .Some(exact) = (*self.state).wsStaticMap.Get(path) {
+			return .Some(.(exact, .None))
+		}
+		if (*self.state).wsRoutes.Len() == 0 {
+			return .None
+		}
+		let reqSegs = SplitNonEmptySegments(path)
+		var i: I64 = 0
+		for i < (*self.state).wsRoutes.Len() {
+			let candidate = (*self.state).wsRoutes[i]
+			let pat = candidate.meta.path
+			if pat.Contains(":") || pat.Contains("*") {
+				if let .Some(ps) = MatchSimpleWsPattern(pat, reqSegs) {
+					return .Some(.(candidate, .Some(ps)))
+				}
+			}
+			i += 1
+		}
+		.None
+	}
+
+	/// Explicitly registers a route and enforces `ARBOR001` (no unprotected state-changing route)
+	/// plus registration-time radix conflict detection.
+	pub fun RegisterRoute(self, meta: RouteMeta, handler: ArborHandler) -> Unit ! tcore.ArborError {
+		let m = meta.method.Trim().ToAsciiUpper()
+		if m.Len() == 0 || !meta.path.StartsWith("/") {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_ROUTE",
+				"arbor: route method must be non-empty and path must start with '/'",
+			))
+		}
+		let isMutation = m == "POST" || m == "PUT" || m == "PATCH" || m == "DELETE"
+		if isMutation {
+			if meta.isPublic {
+				if meta.publicReason.Trim().Len() == 0 {
+					return .Err(tcore.ArborError.InvalidConfig(
+						"ARBOR001",
+						"arbor: public mutation route " + m + " " + meta.path + " must declare a non-empty publicReason",
+					))
+				}
+			} else if meta.policyName.Trim().Len() == 0 {
+				return .Err(tcore.ArborError.InvalidConfig(
+					"ARBOR001",
+					"arbor: mutation route " + m + " " + meta.path + " must declare a policyName (ARBOR001 guardrail)",
+				))
+			}
+		}
+
+		let normalized = RouteMeta{
+			method: m
+			path: meta.path
+			moduleName: meta.moduleName
+			handlerName: meta.handlerName
+			policyName: meta.policyName
+			summary: meta.summary
+			isPublic: meta.isPublic
+			publicReason: meta.publicReason
+			idempotent: meta.idempotent
+			requestSchema: meta.requestSchema
+			responseSchema: meta.responseSchema
+			errorCodes: meta.errorCodes
+			authScopes: meta.authScopes
+			deprecated: meta.deprecated
+			exampleRequestJson: meta.exampleRequestJson
+			exampleResponseJson: meta.exampleResponseJson
+		}
+		let compiledDynamic = try CompileDynamicRoutePattern(normalized.path)
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).routes.Len() {
+			let existing = (*self.state).routes[i].meta
+			if existing.method == normalized.method && existing.path == normalized.path {
+				return .Err(tcore.ArborError.Conflict("DUPLICATE_ROUTE", "arbor: duplicate route " + m + " " + meta.path))
+			}
+			i += 1
+		}
+		EnsureWritableRouteState(self.state)
+		match compiledDynamic {
+			.Some(segs) => {
+				try InsertRouteTrie((*self.state).routeTrie, normalized.method, normalized.path, segs, handler)
+				(*self.state).hasTrieRoutes = true
+			}
+			.None => {
+				if normalized.method == "GET" {
+					(*self.state).getRoutes.Set(normalized.path, handler)
+				} else if normalized.method == "POST" {
+					(*self.state).postRoutes.Set(normalized.path, handler)
+				} else if normalized.method == "PUT" {
+					(*self.state).putRoutes.Set(normalized.path, handler)
+				} else if normalized.method == "PATCH" {
+					(*self.state).patchRoutes.Set(normalized.path, handler)
+				} else if normalized.method == "DELETE" {
+					(*self.state).deleteRoutes.Set(normalized.path, handler)
+				} else {
+					(*self.state).otherRoutes.Set(normalized.method + " " + normalized.path, handler)
+				}
+			}
+		}
+		(*self.state).routes.Push(RegisteredRoute{ meta: normalized; handler: handler })
+		RefreshSnapshotAfterMutationLocked(self.state)
+		.Ok(.())
+	}
+
+	/// Mounts a zero-copy static file directory under `urlPrefix` (e.g. `"/assets"` -> `"./public/assets"`).
+	///
+	/// Served on `GET`/`HEAD` via `ArborResponse.StaticFile(...)` -> kernel `sendfile(2)` on
+	/// `SmartHttpAdapter` and `std.fs` fallback on `StdHttpAdapter`, enforcing strict traversal
+	/// rejection (`..`, `%2e`, `\`, drive prefixes) and full `DefaultSecurityHeaders`.
+	pub fun RegisterStaticDir(
+		self,
+		urlPrefix: String,
+		rootDir: String,
+		cacheControl: String,
+	) -> Unit ! tcore.ArborError {
+		var p = urlPrefix.Trim()
+		if !p.StartsWith("/") || p == "/" {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_STATIC_PREFIX",
+				"arbor: static urlPrefix must start with '/' and not be root '/' (e.g. '/assets')",
+			))
+		}
+		for p.Len() > 1 && p.EndsWith("/") {
+			p = p.Slice(0, p.Len() - 1)
+		}
+		if p == "/_install" || p == "/_docs" || p == "/healthz" || p == "/readyz" || p == "/metrics" {
+			return .Err(tcore.ArborError.Conflict(
+				"STATIC_PREFIX_RESERVED",
+				"arbor: static urlPrefix collides with built-in operational endpoint: " + p,
+			))
+		}
+		let cleanRoot = try ValidateSendFilePath(rootDir)
+		let cc = cacheControl.Trim()
+		if cc.Len() > 0 && !IsSafeResponseHeaderValue(cc) {
+			return .Err(tcore.ArborError.InvalidConfig(
+				"INVALID_CACHE_CONTROL",
+				"arbor: invalid Cache-Control header value for static mount",
+			))
+		}
+
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		var i: I64 = 0
+		for i < (*self.state).staticDirs.Len() {
+			if (*self.state).staticDirs[i].prefix == p {
+				return .Err(tcore.ArborError.Conflict("DUPLICATE_STATIC_MOUNT", "arbor: static directory already mounted at " + p))
+			}
+			i += 1
+		}
+		EnsureWritableRouteState(self.state)
+		(*self.state).staticDirs.Push(StaticDirMount{
+			prefix: p
+			prefixSlash: p + "/"
+			rootDir: cleanRoot
+			cacheControl: cc
+		})
+		RefreshSnapshotAfterMutationLocked(self.state)
+		.Ok(.())
+	}
+
+	/// Returns a snapshot of all explicitly registered route metadata.
+	pub fun Routes(self) -> List[RouteMeta] {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let out = List[RouteMeta].WithCapacity((*self.state).routes.Len())
+		var i: I64 = 0
+		for i < (*self.state).routes.Len() {
+			out.Push((*self.state).routes[i].meta)
+			i += 1
+		}
+		out
+	}
+
+	/// Renders deterministic OpenAPI 3.1.0 JSON for all registered routes, schemas, and RFC 9457 errors.
+	pub fun OpenApiJson(self) -> String ! tcore.ArborError {
+		let routes = self.Routes()
+		let schemas = self.Schemas()
+		let errorCodes = self.ErrorCodes()
+		BuildOpenApiJsonFull((*self.state).config.appName, tcore.VERSION, routes, schemas, errorCodes)
+	}
+
+	/// Renders Prometheus text exposition metrics (`/metrics`).
+	pub fun MetricsText(self) -> String {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let total = (*self.state).reqTotalShards.Load()
+		let delta = total - (*self.state).reqSyncedTotal
+		if delta > 0 {
+			if let .Some(c) = (*self.state).reqCounter {
+				c.Add(delta as F64)
+			}
+			(*self.state).reqSyncedTotal = total
+		}
+		if let .Some(g) = (*self.state).inFlightGauge {
+			g.Set((*self.state).inFlightShards.Load() as F64)
+		}
+		tcore.UnlockArbor(lock)
+		(*self.state).metrics.Render()
+	}
+
+	/// Renders deterministic `arbor introspect --json` architecture graph for AI agents.
+	pub fun IntrospectJson(self) -> String {
+		let routes = self.Routes()
+		let cfg = (*self.state).config
+		let sb = StringBuilder.WithCapacity(512 + routes.Len() * 128)
+		sb.Append(#"{"schema_version":"1.0","app_name":"#)
+		tcore.AppendJsonQuoted(sb, cfg.appName)
+		sb.Append(#","ui_mode":"#)
+		tcore.AppendJsonQuoted(sb, cfg.uiMode.ToString())
+		sb.Append(#","crypto_profile":"#)
+		tcore.AppendJsonQuoted(sb, cfg.cryptoProfile.ToString())
+		sb.Append(#","db_driver":"#)
+		tcore.AppendJsonQuoted(sb, cfg.dbDriver.ToString())
+		sb.Append(#","routes":["#)
+		var i: I64 = 0
+		for i < routes.Len() {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			let r = routes[i]
+			sb.Append(#"{"method":"#)
+			tcore.AppendJsonQuoted(sb, r.method)
+			sb.Append(#","path":"#)
+			tcore.AppendJsonQuoted(sb, r.path)
+			sb.Append(#","module":"#)
+			tcore.AppendJsonQuoted(sb, r.moduleName)
+			sb.Append(#","handler":"#)
+			tcore.AppendJsonQuoted(sb, r.handlerName)
+			sb.Append(#","policy":"#)
+			tcore.AppendJsonQuoted(sb, r.policyName)
+			sb.Append(#","idempotent":"#)
+			sb.Append(if r.idempotent { "true" } else { "false" })
+			sb.Append(#","public":"#)
+			sb.Append(if r.isPublic { "true" } else { "false" })
+			sb.AppendByte(b'}')
+			i += 1
+		}
+		sb.Append("]}")
+		sb.Build()
+	}
+
+	/// Returns a copy of this application's `ArborConfig`.
+	pub fun Config(self) -> tcore.ArborConfig {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let cfg = (*self.state).config
+		tcore.UnlockArbor(lock)
+		cfg
+	}
+
+	/// Explicitly registers a route wrapped with `middlewares` (outermost first), enforcing `ARBOR001`.
+	pub fun RegisterRouteWithMiddlewares(
+		self,
+		meta: RouteMeta,
+		middlewares: List[ArborMiddleware],
+		handler: ArborHandler,
+	) -> Unit ! tcore.ArborError {
+		let wrapped = ComposeArborMiddlewares(handler, middlewares)
+		self.RegisterRoute(meta, wrapped)
+	}
+
+	/// Fast-path operational probe bypass for `GET /healthz` and `GET /readyz`.
+	///
+	/// Executes ahead of `ArborRequestContext` allocation (UUIDv7 + CIDR proxy resolution + ClientMeta)
+	/// and dual-track auth verification, while preserving exact JSON probe bodies and security headers.
+	pub fun TryFastProbe(self, method: String, path: String) -> ?ArborResponse {
+		let isGet = method == "GET" || method.ToAsciiUpper() == "GET"
+		if !isGet {
+			return .None
+		}
+		if path == "/healthz" {
+			return .Some(JsonOkResponse(HEALTHZ_JSON))
+		}
+		if path == "/readyz" {
+			let lc = self.Lifecycle()
+			if lc == LifecycleState.Ready {
+				return .Some(JsonOkResponse(#"{"status":"ready"}"#))
+			}
+			let prodMode = (*self.state).config.env == tcore.AppEnv.Prod
+			return .Some(ArborResponse{
+				status: 503
+				contentType: "application/json; charset=utf-8"
+				headers: DefaultSecurityHeaders("", prodMode)
+				body: #"{"status":""# + lc.ToString() + "\"}"
+			})
+		}
+		.None
+	}
+
+	/// Dispatches a 100% Sans-IO `ArborRequest` without requiring OS sockets or thread-local state.
+	pub fun DispatchRequest(self, req: ArborRequest) -> ArborResponse {
+		if let .Some(probe) = self.TryFastProbe(req.method, req.path) {
+			return probe
+		}
+		let ctx = tcore.ArborRequestContext.New(
+			req.peerIp,
+			req.headers,
+			(*self.state).proxyResolver,
+			time.Duration.FromSeconds(30),
+		)
+		if req.query.Len() > 0 {
+			ctx.SetQueryParams(req.query)
+		}
+		if req.tenantId.Len() > 0 {
+			ctx.SetTenantId(req.tenantId)
+		}
+		if let .Some(actor) = req.actor {
+			ctx.SetActor(actor)
+		}
+		self.Dispatch(ctx, req.method, req.path, req.body)
+	}
+
+	/// 100% Sans-IO JSON-marshalled dispatch entry (`DispatchJson(reqJson) -> respJson`)
+	/// for Browser WASM Service Workers, Browser Extensions, and FFI host bridges.
+	pub fun DispatchJson(self, reqJson: String) -> String {
+		let parsed = match json.Parse(reqJson) {
+			.Ok(v) => v
+			.Err(_) => {
+				let prodMode = (*self.state).config.env == tcore.AppEnv.Prod
+				return ProblemResponse(
+					tcore.ArborError.BadRequest("INVALID_REQUEST_JSON", "arbor: DispatchJson received malformed JSON"),
+					"/",
+					"",
+					prodMode,
+				).ToJson()
+			}
+		}
+		let method = match parsed.Get("method") {
+			.Some(.Str(s)) => s
+			_ => "GET"
+		}
+		let path = match parsed.Get("path") {
+			.Some(.Str(s)) => s
+			_ => "/"
+		}
+		let body = match parsed.Get("body") {
+			.Some(.Str(s)) => s
+			_ => ""
+		}
+		let peerIp = match parsed.Get("peer_ip") {
+			.Some(.Str(s)) => s
+			_ => "127.0.0.1"
+		}
+		let tenantId = match parsed.Get("tenant_id") {
+			.Some(.Str(s)) => s
+			_ => ""
+		}
+		let hdrs = Map[String, String].New()
+		if let .Some(.Obj(hm)) = parsed.Get("headers") {
+			for k in hm.Keys() {
+				if let .Some(.Str(v)) = hm.Get(k) {
+					hdrs.Set(k, v)
+				}
+			}
+		}
+		self.DispatchRequest(ArborRequest{
+			method: method
+			path: path
+			headers: hdrs
+			body: body
+			peerIp: peerIp
+			tenantId: tenantId
+		}).ToJson()
+	}
+
+	/// Dispatches an HTTP request across built-in operational endpoints (`/_install`, `/_docs`, `/healthz`,
+	/// `/readyz`, `/metrics`, `/openapi.json`, `/api/v1/meta/client`), static O(1) routes, `:param` routes,
+	/// and mounted static directories using lock-free immutable route snapshots and sharded counters.
+	pub fun Dispatch(
+		self,
+		ctx: dyn tcore.RequestContext,
+		method: String,
+		rawPath: String,
+		body: String,
+	) -> ArborResponse {
+		let m = NormalizeHttpMethod(method)
+		let qIdx = tcore.FindByteIndex(rawPath, b'?')
+		let path = if qIdx >= 0 {
+			rawPath.Slice(0, qIdx)
+		} else {
+			rawPath
+		}
+		let rawQuery = if qIdx >= 0 && qIdx + 1 < rawPath.Len() {
+			rawPath.Slice(qIdx + 1, rawPath.Len())
+		} else {
+			""
+		}
+		self.DispatchFast(ctx, m, path, rawQuery, body, ShardFromPath(path))
+	}
+
+	/// Lock-free internal fast dispatch taking pre-normalized `method`, split `path`/`rawQuery`, and `shard`.
+}

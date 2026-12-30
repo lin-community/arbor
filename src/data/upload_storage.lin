@@ -1,0 +1,462 @@
+//! `LocalObjectStorage`, `StorageRegistry`, and `magic-mime` upload/streaming/multipart validators.
+
+import arbor.core as tcore
+import arbor.security as tsec
+import core.math
+import magic_mime
+import std.hash
+import std.strings
+import std.time
+
+struct LocalStorageState {
+	baseUrl: String
+	profile: dyn tsec.CryptoProfile
+	keyId: String
+	objects: Map[String, ObjectData]
+	auditSink: ?dyn tsec.AuditSink
+}
+
+/// Thread-safe default `local` `ObjectStorage` implementation with multi-bucket isolation,
+/// 3-tier visibility ACLs, SHA-256 verification, short-lived signed URLs, and optional `AuditSink` logging.
+pub struct LocalObjectStorage {
+	state: ^LocalStorageState
+	lock: tcore.ArborLock
+}
+
+def LocalObjectStorage {
+	/// Creates a `LocalObjectStorage` signing download/upload URLs via `profile`.
+	pub fun New(
+		baseUrl: String,
+		profile: dyn tsec.CryptoProfile,
+		keyId: String,
+		auditSink: ?dyn tsec.AuditSink,
+	) -> LocalObjectStorage {
+		let st = box LocalStorageState{
+			baseUrl: if baseUrl.Len() > 0 {
+				baseUrl
+			} else {
+				"https://localhost"
+			}
+			profile: profile
+			keyId: keyId
+			objects: Map[String, ObjectData].New()
+			auditSink: auditSink
+		}
+		LocalObjectStorage{ state: st; lock: tcore.NewArborLock() }
+	}
+}
+
+internal fun ValidateObjectKeyPath(key: String) -> Unit ! tcore.ArborError {
+	let bs = key.Bytes()
+	if bs.Len() == 0 || bs.Len() > 512 {
+		return .Err(tcore.ArborError.BadRequest("INVALID_OBJECT_KEY", "arbor: object key empty or too long"))
+	}
+	if bs[0] == b'/' || bs[0] == b'\\' {
+		return .Err(tcore.ArborError.Forbidden("OBJECT_KEY_TRAVERSAL", "arbor: absolute object key forbidden"))
+	}
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == b'\\' || b == 0u8 || b == b'\r' || b == b'\n' {
+			return .Err(tcore.ArborError.Forbidden("OBJECT_KEY_TRAVERSAL", "arbor: forbidden character in object key"))
+		}
+		i += 1
+	}
+	let segs = key.Split("/")
+	var s: I64 = 0
+	for s < segs.Len() {
+		if segs[s] == ".." || segs[s] == "." || segs[s].Len() == 0 {
+			return .Err(tcore.ArborError.Forbidden("OBJECT_KEY_TRAVERSAL", "arbor: path traversal in object key"))
+		}
+		s += 1
+	}
+	.Ok(.())
+}
+
+fun CheckObjectAcl(meta: ObjectMeta, callerTenantId: String) -> Unit ! tcore.ArborError {
+	if meta.visibility == ObjectVisibility.Public {
+		return .Ok(.())
+	}
+	if callerTenantId.Trim().Len() == 0 || !tcore.ConstantTimeStrEq(callerTenantId.Trim(), meta.tenantId) {
+		return .Err(tcore.ArborError.Forbidden(
+			"OBJECT_ACL_DENIED",
+			"arbor: tenant ACL denied access to " + meta.visibility.ToString() + " object",
+		))
+	}
+	.Ok(.())
+}
+
+def LocalObjectStorage: ObjectStorage {
+	pub fun BackendName(self) -> String {
+		"local"
+	}
+
+	pub fun PutObject(self, meta: ObjectMeta, data: Slice[U8]) -> ObjectMeta ! tcore.ArborError {
+		if !IsSafeStorageSegment(meta.bucket) {
+			return .Err(tcore.ArborError.BadRequest("INVALID_BUCKET", "arbor: invalid bucket name"))
+		}
+		try ValidateObjectKeyPath(meta.key)
+		let digest = hash.Sha256Hex(data)
+		if meta.sha256Hex.Len() > 0 && !tcore.ConstantTimeStrEq(meta.sha256Hex, digest) {
+			return .Err(tcore.ArborError.BadRequest("SHA256_MISMATCH", "arbor: object SHA-256 integrity mismatch"))
+		}
+		let storedMeta = ObjectMeta{
+			bucket: meta.bucket
+			key: meta.key
+			tenantId: meta.tenantId
+			bizDomain: meta.bizDomain
+			contentType: meta.contentType
+			sizeBytes: data.Len()
+			sha256Hex: digest
+			visibility: meta.visibility
+			originalFilename: meta.originalFilename
+			createdAtMs: if meta.createdAtMs > 0 {
+				meta.createdAtMs
+			} else {
+				time.SystemTime.Now().UnixMillis()
+			}
+		}
+		let storeKey = meta.bucket + "::" + meta.key
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).objects.Set(storeKey, ObjectData{ meta: storedMeta; bytes: tcore.CloneSlice(data) })
+		let sink = (*self.state).auditSink
+		tcore.UnlockArbor(lock)
+
+		if let .Some(audit) = sink {
+			_ = try audit.Append(tsec.AuditEvent{
+				action: "storage.put"
+				resource: "bucket:" + storedMeta.bucket
+				resourceId: storedMeta.key
+				outcome: "allow"
+				tenantId: storedMeta.tenantId
+				detail: "sha256=" + storedMeta.sha256Hex + " bytes=" + storedMeta.sizeBytes.ToString()
+				timestampMs: storedMeta.createdAtMs
+			})
+		}
+		.Ok(storedMeta)
+	}
+
+	pub fun GetObject(self, bucket: String, key: String, callerTenantId: String) -> ObjectData ! tcore.ArborError {
+		if !IsSafeStorageSegment(bucket) {
+			return .Err(tcore.ArborError.BadRequest("INVALID_BUCKET", "arbor: invalid bucket name"))
+		}
+		try ValidateObjectKeyPath(key)
+		let storeKey = bucket + "::" + key
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let found = (*self.state).objects.Get(storeKey)
+		tcore.UnlockArbor(lock)
+		let obj = match found {
+			.Some(o) => o
+			.None => return .Err(tcore.ArborError.NotFound("OBJECT_NOT_FOUND", "arbor: object not found"))
+		}
+		try CheckObjectAcl(obj.meta, callerTenantId)
+		.Ok(ObjectData{ meta: obj.meta; bytes: tcore.CloneSlice(obj.bytes.AsSlice()) })
+	}
+
+	pub fun DeleteObject(self, bucket: String, key: String, callerTenantId: String) -> Unit ! tcore.ArborError {
+		if !IsSafeStorageSegment(bucket) {
+			return .Err(tcore.ArborError.BadRequest("INVALID_BUCKET", "arbor: invalid bucket name"))
+		}
+		try ValidateObjectKeyPath(key)
+		let storeKey = bucket + "::" + key
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let found = (*self.state).objects.Get(storeKey)
+		match found {
+			.Some(obj) => {
+				if let .Err(e) = CheckObjectAcl(obj.meta, callerTenantId) {
+					tcore.UnlockArbor(lock)
+					return .Err(e)
+				}
+				_ = (*self.state).objects.Delete(storeKey)
+				let sink = (*self.state).auditSink
+				tcore.UnlockArbor(lock)
+				if let .Some(audit) = sink {
+					_ = try audit.Append(tsec.AuditEvent{
+						action: "storage.delete"
+						resource: "bucket:" + bucket
+						resourceId: key
+						outcome: "allow"
+						tenantId: callerTenantId
+						detail: "deleted"
+						timestampMs: time.SystemTime.Now().UnixMillis()
+					})
+				}
+				.Ok(.())
+			}
+			.None => {
+				tcore.UnlockArbor(lock)
+				.Err(tcore.ArborError.NotFound("OBJECT_NOT_FOUND", "arbor: object not found"))
+			}
+		}
+	}
+
+	pub fun HeadObject(self, bucket: String, key: String, callerTenantId: String) -> ObjectMeta ! tcore.ArborError {
+		let obj = try self.GetObject(bucket, key, callerTenantId)
+		.Ok(obj.meta)
+	}
+
+	pub fun PresignGet(
+		self,
+		bucket: String,
+		key: String,
+		_originalFilename: String,
+		expiresSec: I64,
+		nowSec: I64,
+	) -> String ! tcore.ArborError {
+		if !IsSafeStorageSegment(bucket) {
+			return .Err(tcore.ArborError.BadRequest("INVALID_BUCKET", "arbor: invalid bucket name"))
+		}
+		try ValidateObjectKeyPath(key)
+		let ttl = if expiresSec > 0 && expiresSec <= 3600 {
+			expiresSec
+		} else {
+			300
+		}
+		SignLocalDownloadUrl(
+			(*self.state).profile,
+			(*self.state).keyId,
+			(*self.state).baseUrl,
+			bucket,
+			key,
+			nowSec.SaturatingAdd(ttl),
+		)
+	}
+
+	pub fun PresignPut(
+		self,
+		bucket: String,
+		key: String,
+		contentType: String,
+		maxBytes: I64,
+		expiresSec: I64,
+		nowSec: I64,
+	) -> String ! tcore.ArborError {
+		if !IsSafeStorageSegment(bucket) {
+			return .Err(tcore.ArborError.BadRequest("INVALID_BUCKET", "arbor: invalid bucket name"))
+		}
+		try ValidateObjectKeyPath(key)
+		let ttl = if expiresSec > 0 && expiresSec <= 3600 {
+			expiresSec
+		} else {
+			300
+		}
+		let exp = nowSec.SaturatingAdd(ttl)
+		let canonical = "PUT|" + bucket + "|" + key + "|" + contentType + "|" + maxBytes.ToString() + "|" +
+			exp.ToString()
+		let sig = try (*self.state).profile.Sign((*self.state).keyId, canonical.Bytes())
+		let sigHex = tcore.HexEncode(sig.AsSlice())
+		let base = TrimTrailingSlash((*self.state).baseUrl)
+		.Ok(base + "/_files/" + bucket + "/" + key + "?exp=" + exp.ToString() + "&sig=" + sigHex)
+	}
+}
+
+struct StorageRegistryState {
+	backends: Map[String, dyn ObjectStorage]
+	rules: Map[String, BucketRule]
+	defaultBackend: String
+}
+
+/// Multi-backend `ObjectStorage` + per-bucket `BucketRule` governance registry (`local` / `s3` / `custom`).
+pub struct StorageRegistry {
+	state: ^StorageRegistryState
+	lock: tcore.ArborLock
+}
+
+def StorageRegistry {
+	pub fun New(defaultName: String, defaultBackend: dyn ObjectStorage) -> StorageRegistry {
+		let backends = Map[String, dyn ObjectStorage].New()
+		backends.Set(defaultName, defaultBackend)
+		let st = box StorageRegistryState{
+			backends: backends
+			rules: Map[String, BucketRule].New()
+			defaultBackend: defaultName
+		}
+		StorageRegistry{ state: st; lock: tcore.NewArborLock() }
+	}
+
+	/// Registers a pluggable storage backend (`"local"`, `"s3"`, or `"custom"`).
+	pub fun RegisterBackend(self, name: String, backend: dyn ObjectStorage) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).backends.Set(name, backend)
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Registers a per-bucket governance rule (`visibility`, `maxBytes`, `allowedMimes`, `magic-mime` policy).
+	pub fun RegisterBucket(self, rule: BucketRule) -> Unit ! tcore.ArborError {
+		if !IsSafeStorageSegment(rule.bucket) {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_BUCKET", "arbor: invalid bucket name in BucketRule"))
+		}
+		if rule.maxBytes <= 0 {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_BUCKET_LIMIT", "arbor: BucketRule maxBytes must be positive"))
+		}
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).rules.Set(rule.bucket, rule)
+		tcore.UnlockArbor(lock)
+		.Ok(.())
+	}
+
+	/// Returns the active storage backend by name (or default backend if `name == ""`).
+	pub fun Backend(self, name: String) -> dyn ObjectStorage ! tcore.ArborError {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		defer {
+			tcore.UnlockArbor(lock)
+		}
+		let key = if name.Len() > 0 {
+			name
+		} else {
+			(*self.state).defaultBackend
+		}
+		match (*self.state).backends.Get(key) {
+			.Some(b) => .Ok(b)
+			.None => .Err(tcore.ArborError.NotFound("STORAGE_BACKEND_NOT_FOUND", "arbor: storage backend not registered: " + key))
+		}
+	}
+
+	/// Validates an upload against the bucket's `BucketRule` + `magic-mime`, generates a UUIDv7 key,
+	/// and stores it in the selected backend with SHA-256 verification and audit trail.
+	pub fun UploadToBucket(
+		self,
+		backendName: String,
+		bucket: String,
+		tenantId: String,
+		bizDomain: String,
+		filename: String,
+		declaredMime: String,
+		payload: Slice[U8],
+		year: I64,
+		month: I64,
+		day: I64,
+	) -> ObjectMeta ! tcore.ArborError {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let ruleOpt = (*self.state).rules.Get(bucket)
+		tcore.UnlockArbor(lock)
+		let rule = match ruleOpt {
+			.Some(r) => r
+			.None => return .Err(tcore.ArborError.NotFound("BUCKET_NOT_REGISTERED", "arbor: bucket rule not configured: " + bucket))
+		}
+		let validated = try ValidateUploadContent(filename, declaredMime, payload, rule.policy, rule.maxBytes)
+		let canonicalMime = validated.0.MimeType()
+		if rule.allowedMimes.Len() > 0 && !ListContainsStr(rule.allowedMimes, canonicalMime) {
+			return .Err(tcore.ArborError.Unprocessable(
+				"MIME_NOT_ALLOWED_IN_BUCKET",
+				"arbor: MIME type '" + canonicalMime + "' is not allowed in bucket '" + bucket + "'",
+				[
+					tcore.FieldError.New("file", "mime_denied", "MIME type disallowed by bucket policy"),
+				],
+			))
+		}
+		let key = try BuildStorageKey(bucket, tenantId, bizDomain, year, month, day, validated.0)
+		let backend = try self.Backend(backendName)
+		let effTenant = if tenantId.Trim().Len() > 0 {
+			tenantId.Trim()
+		} else {
+			tcore.DEFAULT_TENANT_ID
+		}
+		backend.PutObject(
+			ObjectMeta{
+				bucket: bucket
+				key: key
+				tenantId: effTenant
+				bizDomain: bizDomain
+				contentType: canonicalMime
+				sizeBytes: payload.Len()
+				sha256Hex: validated.1
+				visibility: rule.visibility
+				originalFilename: filename
+				createdAtMs: time.SystemTime.Now().UnixMillis()
+			},
+			payload,
+		)
+	}
+}
+
+/// Validates upload size, `magic-mime` first `512 B` header, and SHA-256 digest without generating any storage key.
+fun ValidateUploadContent(
+	filename: String,
+	declaredMime: String,
+	payload: Slice[U8],
+	policy: magic_mime.UploadPolicy,
+	maxBytes: I64,
+) -> struct(magic_mime.FileType, String) ! tcore.ArborError {
+	let limit = if maxBytes > 0 {
+		maxBytes
+	} else {
+		DEFAULT_MAX_DIRECT_UPLOAD_BYTES
+	}
+	if payload.Len() == 0 {
+		return .Err(tcore.ArborError.BadRequest("EMPTY_UPLOAD", "arbor: uploaded file payload must not be empty"))
+	}
+	if payload.Len() > limit {
+		return .Err(tcore.ArborError.PayloadTooLarge("arbor: uploaded file exceeds maximum allowed size"))
+	}
+	let headLen = if payload.Len() < UPLOAD_SNIFF_BYTES {
+		payload.Len()
+	} else {
+		UPLOAD_SNIFF_BYTES
+	}
+	let head = payload[0..headLen]
+
+	let detected = match magic_mime.ValidateUpload(filename, declaredMime, head, policy) {
+		.Ok(ft) => ft
+		.Err(e) => {
+			return .Err(tcore.ArborError.Unprocessable(
+				"UPLOAD_REJECTED_" + e.kind.ToStaticString().ToAsciiUpper(),
+				"arbor: file upload blocked by magic-mime policy: " + e.message,
+				[tcore.FieldError.New("file", e.kind.ToStaticString(), e.message)],
+			))
+		}
+	}
+	.Ok(.(detected, hash.Sha256Hex(payload)))
+}
+
+/// Validates a streaming/buffered file upload using L1 `@NoGC` `magic-mime` on the first `<= 512 B`:
+/// - Enforces hard size limit (`maxBytes`)
+/// - Rejects path-traversal filenames, executables (PE/ELF/Mach-O/Shebang), active markup (HTML/SVG), and polyglots
+/// - Generates a forced RFC 9562 UUIDv7 storage key (`<tenantPrefix>/<uuidv7>.<ext>`) with zero user path components
+pub fun ValidateStreamingUpload(
+	tenantId: String,
+	filename: String,
+	declaredMime: String,
+	payload: Slice[U8],
+	policy: magic_mime.UploadPolicy,
+	maxBytes: I64,
+) -> ValidatedUpload ! tcore.ArborError {
+	let checked = try ValidateUploadContent(filename, declaredMime, payload, policy, maxBytes)
+	let detected = checked.0
+	let digestHex = checked.1
+
+	let safeTenant = SanitizePathSegment(tenantId)
+	let ext = CanonicalUploadExt(detected)
+	let keyPrefix = if safeTenant.Len() > 0 {
+		safeTenant + "/"
+	} else {
+		tcore.DEFAULT_TENANT_ID + "/"
+	}
+	let storageKey = keyPrefix + uuid.NewV7().ToString() + ext
+
+	.Ok(ValidatedUpload{
+		storageKey: storageKey
+		originalFilename: filename
+		detectedType: detected
+		canonicalMime: detected.MimeType()
+		sizeBytes: payload.Len()
+		sha256Hex: digestHex
+	})
+}
+
+/// Validates a `multipart/form-data` part submitted by browsers, `uni.uploadFile`, or `Taro.uploadFile`.
+pub fun ValidateMultipartUpload(
+	tenantId: String,
+	part: MultipartUploadPart,
+	policy: magic_mime.UploadPolicy,
+	maxBytes: I64,
+) -> ValidatedUpload ! tcore.ArborError {
+	ValidateStreamingUpload(tenantId, part.filename, part.declaredMime, part.data.AsSlice(), policy, maxBytes)
+}

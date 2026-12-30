@@ -1,0 +1,356 @@
+//! `StatelessTokenCodec` Ed25519/HMAC access token issuance, short-TTL verify cache, and refresh rotation.
+
+import arbor.core as tcore
+import core.math
+import std.json
+import std.rand
+import std.strings
+import std.time
+import uuid
+
+def StatelessTokenCodec {
+	/// Creates a `StatelessTokenCodec` using `profile` for signing/verification.
+	pub fun New(
+		profile: dyn CryptoProfile,
+		keyId: String,
+		issuer: String,
+		accessTtlSec: I64,
+		refreshTtlSec: I64,
+	) -> StatelessTokenCodec ! tcore.ArborError {
+		StatelessTokenCodec.NewWithClock(profile, keyId, issuer, accessTtlSec, refreshTtlSec, .None)
+	}
+
+	internal fun NewWithClock(
+		profile: dyn CryptoProfile,
+		keyId: String,
+		issuer: String,
+		accessTtlSec: I64,
+		refreshTtlSec: I64,
+		clockMsFn: ?(() -> I64),
+	) -> StatelessTokenCodec ! tcore.ArborError {
+		if accessTtlSec <= 0 || refreshTtlSec <= accessTtlSec {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_AUTH_TTL", "arbor: refreshTtlSec must exceed positive accessTtlSec"))
+		}
+		let st = box CodecState{
+			profile: profile
+			keyId: keyId
+			issuer: if issuer.Len() > 0 { issuer } else { "arbor" }
+			accessTtlMs: accessTtlSec.SaturatingMul(1000)
+			refreshTtlMs: refreshTtlSec.SaturatingMul(1000)
+			clockMsFn: clockMsFn
+			refreshTokens: Map[String, RefreshRecord].New()
+			revokedFamilies: Map[String, Bool].New()
+			verifiedCache: Map[String, CachedPrincipal].New()
+			maxCacheEntries: 4096
+			cacheTtlMs: 5000
+		}
+		.Ok(StatelessTokenCodec{ state: st; lock: tcore.NewArborLock() })
+	}
+
+	fun NowMs(self) -> I64 {
+		match (*self.state).clockMsFn {
+			.Some(fn) => fn()
+			.None => SystemWallMs()
+		}
+	}
+
+	/// Clears the short-TTL verified-token cache (useful for key rotation or uncached benchmarking).
+	pub fun ClearVerifyCache(self) {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).verifiedCache.Clear()
+		tcore.UnlockArbor(lock)
+	}
+
+	/// Issues a fresh Access + Refresh token pair and registers the hashed refresh token in a new family.
+	pub fun IssuePair(self, principal: tcore.Principal) -> RefreshPair ! tcore.ArborError {
+		let nowMs = self.NowMs()
+		let access = try self.IssueAccess(principal, time.Duration.FromMillis((*self.state).accessTtlMs))
+		let rnd = match rand.Bytes(32) {
+			.Ok(bs) => bs
+			.Err(e) => return .Err(tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()))
+		}
+		let rawRefresh = Base64UrlEncode(rnd.AsSlice())
+		tcore.ZeroizeBytes(rnd)
+		let refreshHash = HashRefreshToken(rawRefresh)
+		let familyId = uuid.NewV7().ToString()
+		let expMs = nowMs.SaturatingAdd((*self.state).refreshTtlMs)
+
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).refreshTokens.Set(refreshHash, RefreshRecord{
+			familyId: familyId
+			principal: principal
+			expiresAtMs: expMs
+			consumed: false
+			revoked: false
+		})
+		tcore.UnlockArbor(lock)
+
+		.Ok(RefreshPair{
+			accessToken: access
+			refreshToken: rawRefresh
+			refreshHash: refreshHash
+			familyId: familyId
+			expiresAtMs: expMs
+		})
+	}
+}
+
+def StatelessTokenCodec: SessionTokenCodec {
+	pub fun IssueAccess(self, principal: tcore.Principal, ttl: time.Duration) -> String ! tcore.ArborError {
+		let ttlMs = ttl.AsMillis()
+		if ttlMs <= 0 {
+			return .Err(tcore.ArborError.InvalidConfig("INVALID_TTL", "arbor: access token TTL must be positive"))
+		}
+		let nowMs = self.NowMs()
+		let expMs = nowMs.SaturatingAdd(ttlMs)
+		let jti = uuid.NewV7().ToString()
+
+		let hdrSb = StringBuilder.WithCapacity(64)
+		hdrSb.Append(#"{"alg":"EdDSA","typ":"JWT","kid":"#)
+		tcore.AppendJsonQuoted(hdrSb, (*self.state).keyId)
+		hdrSb.AppendByte(b'}')
+		let hdrB64 = Base64UrlEncode(hdrSb.Build().Bytes())
+
+		let paySb = StringBuilder.WithCapacity(256)
+		paySb.Append(#"{"iss":"#)
+		tcore.AppendJsonQuoted(paySb, (*self.state).issuer)
+		paySb.Append(#","sub":"#)
+		tcore.AppendJsonQuoted(paySb, principal.subjectId)
+		paySb.Append(#","tid":"#)
+		tcore.AppendJsonQuoted(paySb, principal.tenantId)
+		paySb.Append(#","sid":"#)
+		tcore.AppendJsonQuoted(paySb, principal.sessionId)
+		paySb.Append(#","jti":"#)
+		tcore.AppendJsonQuoted(paySb, jti)
+		paySb.Append(#","roles":"#)
+		EncodeStringArrayJson(paySb, principal.roles)
+		paySb.Append(#","amr":"#)
+		EncodeStringArrayJson(paySb, principal.authMethods)
+		paySb.Append(#","iat":"#)
+		paySb.AppendI64(nowMs)
+		paySb.Append(#","exp":"#)
+		paySb.AppendI64(expMs)
+		paySb.AppendByte(b'}')
+		let payB64 = Base64UrlEncode(paySb.Build().Bytes())
+
+		let signingInput = hdrB64 + "." + payB64
+		let sig = try (*self.state).profile.Sign((*self.state).keyId, signingInput.Bytes())
+		let sigB64 = Base64UrlEncode(sig.AsSlice())
+		.Ok(signingInput + "." + sigB64)
+	}
+
+	pub fun VerifyAccess(self, token: String) -> tcore.Principal ! tcore.ArborError {
+		if token.Bytes().Len() == 0 || token.Bytes().Len() > 8192 {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: invalid access token size"))
+		}
+		let nowMs = self.NowMs()
+		let tokenHash = hash.Sha256Hex(token.Bytes())
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		if let .Some(cached) = (*self.state).verifiedCache.Get(tokenHash) {
+			if nowMs < cached.cacheExpMs && nowMs < cached.tokenExpMs &&
+					!(*self.state).revokedFamilies.Has(cached.principal.sessionId) {
+				tcore.UnlockArbor(lock)
+				return .Ok(cached.principal)
+			}
+			_ = (*self.state).verifiedCache.Delete(tokenHash)
+		}
+		tcore.UnlockArbor(lock)
+
+		let parts = token.Split(".")
+		if parts.Len() != 3 {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: malformed access token"))
+		}
+		let hdrBytes = try Base64UrlDecode(parts[0])
+		let hdrStr = String.FromBytes(hdrBytes.AsSlice())
+		let hdrJson = match json.Parse(hdrStr) {
+			.Ok(v) => v
+			.Err(_) => return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: invalid token header JSON"))
+		}
+		let alg = match hdrJson.Get("alg") {
+			.Some(.Str(s)) => s
+			_ => return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: missing token alg"))
+		}
+		if alg != "EdDSA" {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_ALG", "arbor: unsupported token algorithm"))
+		}
+		let kid = match hdrJson.Get("kid") {
+			.Some(.Str(s)) => s
+			_ => (*self.state).keyId
+		}
+
+		let sigBytes = try Base64UrlDecode(parts[2])
+		let signingInput = parts[0] + "." + parts[1]
+		let verified = try (*self.state).profile.Verify(kid, signingInput.Bytes(), sigBytes.AsSlice())
+		if !verified {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_SIGNATURE", "arbor: token signature verification failed"))
+		}
+
+		let payBytes = try Base64UrlDecode(parts[1])
+		let payStr = String.FromBytes(payBytes.AsSlice())
+		let payJson = match json.Parse(payStr) {
+			.Ok(v) => v
+			.Err(_) => return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: invalid token payload JSON"))
+		}
+		let iss = match payJson.Get("iss") {
+			.Some(.Str(s)) => s
+			_ => ""
+		}
+		if iss != (*self.state).issuer {
+			return .Err(tcore.ArborError.Unauthorized("INVALID_ISSUER", "arbor: token issuer mismatch"))
+		}
+		let expMs = match payJson.Get("exp") {
+			.Some(.Int(n)) => n
+			_ => return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: missing token exp"))
+		}
+		if nowMs >= expMs {
+			return .Err(tcore.ArborError.Unauthorized("TOKEN_EXPIRED", "arbor: access token has expired"))
+		}
+		let sub = match payJson.Get("sub") {
+			.Some(.Str(s)) => s
+			_ => return .Err(tcore.ArborError.Unauthorized("INVALID_TOKEN", "arbor: missing token sub"))
+		}
+		let tid = match payJson.Get("tid") {
+			.Some(.Str(s)) => s
+			_ => ""
+		}
+		let sid = match payJson.Get("sid") {
+			.Some(.Str(s)) => s
+			_ => ""
+		}
+		let roles = ExtractJsonStrList(payJson, "roles")
+		let amr = ExtractJsonStrList(payJson, "amr")
+		let principal = tcore.Principal{
+			subjectId: sub
+			tenantId: tid
+			roles: roles
+			authMethods: amr
+			sessionId: sid
+		}
+
+		tcore.LockArbor(lock)
+		if (*self.state).revokedFamilies.Has(sid) {
+			tcore.UnlockArbor(lock)
+			return .Err(tcore.ArborError.Unauthorized("SESSION_REVOKED", "arbor: session family has been revoked"))
+		}
+		if (*self.state).verifiedCache.Len() >= (*self.state).maxCacheEntries {
+			PruneExpiredVerifiedCacheLocked(self.state, nowMs)
+		}
+		if (*self.state).verifiedCache.Len() < (*self.state).maxCacheEntries {
+			let shortExp = nowMs.SaturatingAdd((*self.state).cacheTtlMs)
+			let cacheExp = if expMs < shortExp { expMs } else { shortExp }
+			(*self.state).verifiedCache.Set(
+				tokenHash,
+				CachedPrincipal{ principal: principal; cacheExpMs: cacheExp; tokenExpMs: expMs },
+			)
+		}
+		tcore.UnlockArbor(lock)
+		.Ok(principal)
+	}
+
+	pub fun RotateRefresh(self, refreshHash: String, nowMs: I64) -> RefreshPair ! tcore.ArborError {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		let rec = match (*self.state).refreshTokens.Get(refreshHash) {
+			.Some(r) => r
+			.None => {
+				tcore.UnlockArbor(lock)
+				return .Err(tcore.ArborError.Unauthorized("INVALID_REFRESH", "arbor: refresh token not recognized"))
+			}
+		}
+		// Replay detection: reusing a consumed refresh token immediately revokes the entire family!
+		if rec.consumed || rec.revoked || (*self.state).revokedFamilies.Has(rec.familyId) {
+			(*self.state).revokedFamilies.Set(rec.familyId, true)
+			(*self.state).verifiedCache.Clear()
+			tcore.UnlockArbor(lock)
+			return .Err(tcore.ArborError.Unauthorized(
+				"REFRESH_REPLAY_REVOKED",
+				"arbor: refresh token replay detected; session family revoked",
+			))
+		}
+		if nowMs >= rec.expiresAtMs {
+			(*self.state).refreshTokens.Set(refreshHash, RefreshRecord{
+				familyId: rec.familyId
+				principal: rec.principal
+				expiresAtMs: rec.expiresAtMs
+				consumed: true
+				revoked: true
+			})
+			tcore.UnlockArbor(lock)
+			return .Err(tcore.ArborError.Unauthorized("REFRESH_EXPIRED", "arbor: refresh token expired"))
+		}
+		// Atomically mark old token consumed before issuing replacement.
+		(*self.state).refreshTokens.Set(refreshHash, RefreshRecord{
+			familyId: rec.familyId
+			principal: rec.principal
+			expiresAtMs: rec.expiresAtMs
+			consumed: true
+			revoked: false
+		})
+		let accessTtlMs = (*self.state).accessTtlMs
+		let refreshTtlMs = (*self.state).refreshTtlMs
+		tcore.UnlockArbor(lock)
+
+		let newAccess = try self.IssueAccess(rec.principal, time.Duration.FromMillis(accessTtlMs))
+		let rnd = match rand.Bytes(32) {
+			.Ok(bs) => bs
+			.Err(e) => return .Err(tcore.ArborError.Crypto("CSPRNG_FAILED", e.ToString()))
+		}
+		let rawRefresh = Base64UrlEncode(rnd.AsSlice())
+		tcore.ZeroizeBytes(rnd)
+		let newHash = HashRefreshToken(rawRefresh)
+		let newExpMs = nowMs.SaturatingAdd(refreshTtlMs)
+
+		tcore.LockArbor(lock)
+		if (*self.state).revokedFamilies.Has(rec.familyId) {
+			tcore.UnlockArbor(lock)
+			return .Err(tcore.ArborError.Unauthorized("SESSION_REVOKED", "arbor: session family was revoked"))
+		}
+		(*self.state).refreshTokens.Set(newHash, RefreshRecord{
+			familyId: rec.familyId
+			principal: rec.principal
+			expiresAtMs: newExpMs
+			consumed: false
+			revoked: false
+		})
+		tcore.UnlockArbor(lock)
+
+		.Ok(RefreshPair{
+			accessToken: newAccess
+			refreshToken: rawRefresh
+			refreshHash: newHash
+			familyId: rec.familyId
+			expiresAtMs: newExpMs
+		})
+	}
+
+	pub fun RevokeFamily(self, familyId: String) -> Unit ! tcore.ArborError {
+		let lock = self.lock
+		tcore.LockArbor(lock)
+		(*self.state).revokedFamilies.Set(familyId, true)
+		(*self.state).verifiedCache.Clear()
+		tcore.UnlockArbor(lock)
+		.Ok(.())
+	}
+}
+
+fun PruneExpiredVerifiedCacheLocked(st: ^CodecState, nowMs: I64) {
+	let drop: List[String] = []
+	for k in (*st).verifiedCache.Keys() {
+		if let .Some(e) = (*st).verifiedCache.Get(k) {
+			if nowMs >= e.cacheExpMs || nowMs >= e.tokenExpMs {
+				drop.Push(k)
+			}
+		}
+	}
+	var i: I64 = 0
+	for i < drop.Len() {
+		_ = (*st).verifiedCache.Delete(drop[i])
+		i += 1
+	}
+	if (*st).verifiedCache.Len() >= (*st).maxCacheEntries {
+		(*st).verifiedCache.Clear()
+	}
+}
