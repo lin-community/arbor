@@ -3,7 +3,7 @@
 import std.strings
 
 /// Semantic version of the `arbor` framework aligned with `lin.toml`.
-pub const VERSION: String = "0.4.3"
+pub const VERSION: String = "0.4.4"
 
 /// Canonical RFC 9457 media type for `arbor` API errors.
 pub const PROBLEM_JSON_CONTENT_TYPE: String = "application/problem+json; charset=utf-8"

@@ -592,7 +592,7 @@ rev = "55e86fe2b947a6b70de0bc6be2b734872e8c5785"
 pkg = "lin-community/grove"
 version = "0.8.3"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["gzip", "router", "tzdb", "url"]
+deps = ["dep_ws", "gzip", "json_schema", "router", "toml", "tzdb", "url", "yaml"]
 
 [[package]]
 name = "grpc"
@@ -607,7 +607,7 @@ deps = ["tls"]
 [[package]]
 name = "gzip"
 git = "https://github.com/lin-community/gzip.git"
-requested = "version:>=0.3.0"
+requested = "version:>=0.3.3"
 rev = "cffcda8d1865ceff843732486a5ef0bed3b0fa95"
 pkg = "lin-community/gzip"
 version = "0.3.3"
@@ -853,7 +853,7 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "url"
 git = "https://github.com/lin-community/url.git"
-requested = "version:>=0.2.1"
+requested = "version:>=0.2.3"
 rev = "71a0fc34c0e9fbdbcdb2a133c374c3c264b6a48e"
 pkg = "lin-community/url"
 version = "0.2.3"

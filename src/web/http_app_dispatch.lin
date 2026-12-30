@@ -396,7 +396,7 @@ def ArborApp {
 	}
 }
 
-internal const HEALTHZ_JSON: String = #"{"status":"ok","version":"0.4.3"}"#
+internal const HEALTHZ_JSON: String = #"{"status":"ok","version":"0.4.4"}"#
 
 internal fun JsonOkResponse(body: String) -> ArborResponse {
 	ArborResponse{

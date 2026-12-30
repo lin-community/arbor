@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  LIN_VERSION: "0.22.0-rc.1"
+  LIN_VERSION: "0.22.0-rc.2"
 
 jobs:
   check:
@@ -91,3 +91,9 @@ jobs:
       - name: Race tests (Linux)
         if: runner.os == 'Linux'
         run: lin test --no-cache -j 1 --race .
+
+      - name: Static --no-libc build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          lin build --target x86_64-linux --no-libc --opt speed -o "${RUNNER_TEMP}/arbor" ./cmd/arbor
+          rm -f "${RUNNER_TEMP}/arbor"
