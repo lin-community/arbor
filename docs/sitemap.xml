@@ -18,12 +18,12 @@
     <priority>0.95</priority>
   </url>
   <url>
-    <loc>https://lin-community.github.io/arbor/vs/go-rust-spring.html</loc>
+    <loc>https://lin-community.github.io/arbor/vs/go-rust-spring/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://lin-community.github.io/arbor/guides/quickstart.html</loc>
+    <loc>https://lin-community.github.io/arbor/guides/quickstart/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.85</priority>
   </url>
