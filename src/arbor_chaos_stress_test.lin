@@ -1,0 +1,199 @@
+//! Live loopback high-concurrency burst benchmark & chaos fault-injection stress suite for `arbor`.
+//! Runs 16 concurrent keep-alive workers over `SmartHttpAdapter`, measures real QPS and P50/P99 latency,
+//! injects abrupt disconnects and malformed/smuggling frames, and verifies full recovery + `InFlightCount == 0`.
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.Feature("smart-http") && BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
+
+import core.atomic
+import std.net
+import std.sync
+import std.testing
+import std.time
+import arbor.core as tcore
+import arbor.web as tweb
+
+fun ArborSortI64(var xs: List[I64]) {
+	var i: I64 = 1
+	for i < xs.Len() {
+		let key = xs[i]
+		var j = i - 1
+		for j >= 0 && xs[j] > key {
+			xs.Set(j + 1, xs[j])
+			j -= 1
+		}
+		xs.Set(j + 1, key)
+		i += 1
+	}
+}
+
+fun ArborPctI64(sorted: List[I64], pct: I64) -> I64 {
+	if sorted.Len() == 0 {
+		return 0
+	}
+	var idx = (sorted.Len() - 1) * pct / 100
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= sorted.Len() {
+		idx = sorted.Len() - 1
+	}
+	sorted[idx]
+}
+
+fun ArborWriteAll(var tcp: net.TcpStream, data: Slice[U8]) -> Bool {
+	var off: I64 = 0
+	for off < data.Len() {
+		match tcp.Write(data[off..data.Len()]) {
+			.Ok(n) => {
+				if n <= 0 {
+					return false
+				}
+				off += n
+			}
+			.Err(_) => return false
+		}
+	}
+	true
+}
+
+fun ArborReadUntil(var tcp: net.TcpStream, needle: String, maxBytes: I64) -> String {
+	tcp.SetReadTimeout(time.Duration.FromMillis(3000))
+	let buf = List[U8].WithCapacity(1024)
+	for buf.Len() < maxBytes {
+		match tcp.Read(buf, 2048) {
+			.Ok(n) => {
+				if n <= 0 {
+					break
+				}
+				let s = String.FromBytes(buf.AsSlice())
+				if s.Contains(needle) {
+					return s
+				}
+			}
+			.Err(_) => break
+		}
+	}
+	String.FromBytes(buf.AsSlice())
+}
+
+@Test
+fun TestArborSmartHttpBurstQpsAndChaosRecovery(t: ^testing.Test) {
+	let app = t.AssertOk(tweb.ArborApp.New(tcore.ArborConfig.Default()))
+	_ = t.AssertOk(app.GetPublic("/ping", "stress ping") { _ctx, _body => .Ok(tweb.Text("pong")) })
+	_ = t.AssertOk(app.GetPublic("/items/:id", "stress param") { ctx, _body => .Ok(tweb.Text("item:" + ctx.ParamOr("id", "0"))) })
+	app.MarkReady()
+
+	var adapter = t.AssertOk(tweb.SmartHttpAdapter.New(app, tweb.SmartHttpAdapterConfig.Default()))
+	_ = t.AssertOk(adapter.Listen("127.0.0.1", 0u16))
+	_ = t.AssertOk(adapter.Start())
+	defer adapter.Shutdown()
+
+	let port = adapter.BoundPort()
+	let addr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), port)
+
+	// 1. Live loopback keep-alive burst: 16 workers x 50 reqs = 800 requests.
+	let workers: I64 = 16
+	let reqsPerWorker: I64 = 50
+	let totalReqs = workers * reqsPerWorker
+	let okCount = box atomic.I64.New(0)
+	let latMu = Mutex[List[I64]].New(List[I64].WithCapacity(totalReqs))
+	let wg = sync.WaitGroup.New()
+	let reqWire = b"GET /ping HTTP/1.1\r\nHost: arbor.local\r\nConnection: keep-alive\r\n\r\n"
+	let t0 = time.Instant.Now()
+
+	var w: I64 = 0
+	for w < workers {
+		wg.Add(1)
+		_ = spawn {
+			let local = List[I64].WithCapacity(reqsPerWorker)
+			if let .Ok(c0) = net.TcpStream.Connect(addr) {
+				var cli = c0
+				var r: I64 = 0
+				for r < reqsPerWorker {
+					let rt0 = time.Instant.Now()
+					if ArborWriteAll(var cli, reqWire) {
+						let resp = ArborReadUntil(var cli, "pong", 2048)
+						if resp.Contains("200 OK") && resp.Contains("pong") {
+							local.Push(rt0.Elapsed().AsMicros())
+							_ = (*okCount).FetchAdd(1)
+						}
+					}
+					r += 1
+				}
+				cli.Close()
+			}
+			latMu.With { dst => (*dst).AppendSlice(local.AsSlice()) }
+			wg.Done()
+		}
+		w += 1
+	}
+	wg.Wait()
+	let wallUs = t0.Elapsed().AsMicros()
+	let wallSafe = if wallUs <= 0 { 1 } else { wallUs }
+	let qps = totalReqs * 1_000_000 / wallSafe
+	let latsCopy = List[I64].WithCapacity(totalReqs)
+	latMu.With { src => latsCopy.AppendSlice((*src).AsSlice()) }
+	var lats = latsCopy
+	ArborSortI64(var lats)
+	let p50 = ArborPctI64(lats, 50)
+	let p99 = ArborPctI64(lats, 99)
+	t.Equal((*okCount).Load(), totalReqs, "all 800 concurrent arbor HTTP/1.1 requests must succeed")
+	Println("[bench] arbor SmartHttpAdapter burst: 16w x 50r = ${totalReqs} reqs, wall=${wallUs}us, QPS=${qps}, P50=${p50}us, P99=${p99}us")
+
+	// 2. Chaos fault-injection burst: abrupt disconnects, smuggling, bare LF, path traversal.
+	let chaosReqs: List[String] = [
+		"GET /ping HTTP/1.1\r\nHost: chaos",
+		"POST /ping HTTP/1.1\r\nHost: chaos\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"POST /ping HTTP/1.1\r\nHost: chaos\r\nContent-Length: 9000\r\n\r\nshort",
+		"GET /ping HTTP/1.1\nHost: bare-lf\r\n\r\n",
+		"\0\xFF\xFE\x02JUNK\r\n\r\n",
+		"GET /../../etc/passwd HTTP/1.1\r\nHost: arbor.local\r\nConnection: close\r\n\r\n",
+	]
+	let chaosWorkers: I64 = 18
+	let wgChaos = sync.WaitGroup.New()
+	var cw: I64 = 0
+	for cw < chaosWorkers {
+		let payload = chaosReqs[cw % chaosReqs.Len()]
+		wgChaos.Add(1)
+		_ = spawn {
+			if let .Ok(c0) = net.TcpStream.Connect(addr) {
+				var cli = c0
+				_ = ArborWriteAll(var cli, payload.Bytes())
+				cli.Close()
+			}
+			wgChaos.Done()
+		}
+		cw += 1
+	}
+	wgChaos.Wait()
+	time.SleepMillis(30)
+
+	// 3. Recovery verification: 16 fresh concurrent param-route requests must succeed 200 OK.
+	let recOk = box atomic.I64.New(0)
+	let wgRec = sync.WaitGroup.New()
+	var rw: I64 = 0
+	for rw < workers {
+		let id = rw
+		wgRec.Add(1)
+		_ = spawn {
+			if let .Ok(c0) = net.TcpStream.Connect(addr) {
+				var cli = c0
+				let req = "GET /items/" + id.ToString() + " HTTP/1.1\r\nHost: arbor.local\r\nConnection: close\r\n\r\n"
+				if ArborWriteAll(var cli, req.Bytes()) {
+					let want = "item:" + id.ToString()
+					let resp = ArborReadUntil(var cli, want, 2048)
+					if resp.Contains("200 OK") && resp.Contains(want) {
+						_ = (*recOk).FetchAdd(1)
+					}
+				}
+				cli.Close()
+			}
+			wgRec.Done()
+		}
+		rw += 1
+	}
+	wgRec.Wait()
+	t.Equal((*recOk).Load(), workers, "all 16 post-chaos recovery requests must succeed")
+	t.Equal(app.InFlightCount(), 0, "arbor InFlightCount must drain back to 0")
+	Println("[chaos] arbor chaos=${chaosWorkers} malformed/abrupt, recovery=${(*recOk).Load()}/${workers}, inflight=0")
+}
