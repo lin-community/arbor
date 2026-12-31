@@ -1,7 +1,7 @@
 [package]
 name = "arbor"
-version = "0.4.4"
-lin = ">=0.22.0-rc.2"
+version = "0.4.5"
+lin = ">=0.22.0"
 entry = "src"
 description = "Full-stack web framework rooted in Lin (companion to grove): Single-Port 4-in-1 (HTTP+WS+SSE+MCP), compile-time zero-reflection @Attribute + std.gen, std.hot Ed25519 signed live-reload, @Embed SPA & rolling migrations, vertical slices, and opt-in MLPS3/GM-TLCP/PQC compliance."
 description_zh = "根植 Lin 原生的全栈 Web 框架（与 grove 生态一脉相承）：内置单端口四合一（HTTP+WS+SSE+MCP）、编译期零反射 @Attribute + std.gen、std.hot Ed25519 签名热更新、@Embed 单二进制 SPA 与滚动迁移、纵向切片及可选三级等保/国密 TLCP/抗量子合规栈。"
