@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Arbor · Lin 编程语言全栈 Web 框架（Lin Programming Language / Lin Lang）</title>
-  <meta name="description" content="Arbor 0.4.3 是面向 Lin 编程语言（Lin Programming Language / Lin Lang）的全栈 Web 框架：单端口四合一（HTTP+WebSocket+SSE+MCP）、零反射 @Controller 路由、@Embed 单二进制 SPA 与可选三级等保/国密 TLCP/抗量子合规栈。">
+  <meta name="description" content="Arbor 0.4.7 是面向 Lin 编程语言（Lin Programming Language / Lin Lang）的全栈 Web 框架：单端口四合一（HTTP+WebSocket+SSE+MCP）、零反射 @Controller 路由、@Embed 单二进制 SPA 与可选三级等保/国密 TLCP/抗量子合规栈。">
   <link rel="canonical" href="https://lin-community.github.io/arbor/zh/">
   <link rel="alternate" hreflang="en" href="https://lin-community.github.io/arbor/">
   <link rel="alternate" hreflang="zh-CN" href="https://lin-community.github.io/arbor/zh/">
@@ -19,7 +19,7 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Arbor 0.4.3 full-stack web framework for Lin Programming Language (Lin Lang) featuring single-port HTTP, WebSocket, SSE and MCP.">
+  <meta property="og:image:alt" content="Arbor 0.4.7 full-stack web framework for Lin Programming Language (Lin Lang) featuring single-port HTTP, WebSocket, SSE and MCP.">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
@@ -34,7 +34,7 @@
     "name": "Arbor",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows, WASI",
-    "softwareVersion": "0.4.3",
+    "softwareVersion": "0.4.7",
     "programmingLanguage": "Lin",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "url": "https://lin-community.github.io/arbor/zh/",
@@ -144,8 +144,8 @@
     <section class="hero" aria-labelledby="headline">
       <div class="hero-scene" aria-hidden="true"></div>
       <div class="container hero-inner">
-        <a class="version" href="https://github.com/lin-community/arbor/tree/0.4.3" target="_blank" rel="noopener noreferrer">
-          <span class="signal"></span>Arbor 0.4.3 <svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg>
+        <a class="version" href="https://github.com/lin-community/arbor/tree/0.4.7" target="_blank" rel="noopener noreferrer">
+          <span class="signal"></span>Arbor 0.4.7 <svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg>
         </a>
         <h1 id="headline">
           <span lang="en">Build full-stack<br>apps with <em>Lin</em></span>
@@ -196,7 +196,7 @@
             <ol class="steps">
               <li>
                 <h3 data-i18n="start.setup">Create a Lin project</h3>
-                <a class="inline-link" href="https://linlang-dev.github.io/lin/" target="_blank" rel="noopener noreferrer"><span data-i18n="start.requires">Install Lin ≥ 0.22.0-rc.1</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
+                <a class="inline-link" href="https://linlang-dev.github.io/lin/" target="_blank" rel="noopener noreferrer"><span data-i18n="start.requires">安装 Lin ≥ 0.22.0</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a>
                 <div class="command-block">
                   <pre><code>lin init treehouse
 cd treehouse
@@ -432,11 +432,11 @@ lin run .</code></pre>
           </div>
           <div class="bench-highlights" id="benchHighlights"></div>
         </div>
-        <p class="bench-note" data-i18n="bench.footnote">Arbor 0.4.3 SmartHttpAdapter 实测 /healthz（512 B JSON）、真实注册路由 /ping（476 B）与动态参数路由 /hello/:name（484 B），均携带 5 项安全响应头；smart-http 0.2.0、Lin std.http 与 Go 1.27.5 net/http 参考项为 102–141 B 极简 /ping。</p>
+        <p class="bench-note" data-i18n="bench.footnote">Arbor 0.4.7（Lin 0.22.0 GA）进程内实测：SmartHttpHealthzFastPath 1.7 us（0 B/0 allocs）、HealthzFastPath 180.1 ns、DispatchApi 537.0 ns、StatelessAuthVerifyCached 611.1 ns。回环柱状图保留 Apple M6 上 Arbor 0.4.3 SmartHttpAdapter 携带 5 项安全响应头的 /healthz、/ping、/hello/:name 对比参考。</p>
         <details class="table-details">
           <summary><span data-i18n="bench.raw">测试条件与完整数据</span><svg aria-hidden="true" class="icon"><use href="#i-caret"></use></svg></summary>
-          <p class="bench-note" data-i18n="bench.sub">Apple M6，12 核，32 GiB 内存，macOS，Lin 0.22.0-rc.1（--opt speed），-t 4 -c 64，零请求错误，零重连。</p>
-          <p class="bench-note"><a class="inline-link" href="https://github.com/lin-community/arbor/blob/main/docs/index.js" target="_blank" rel="noopener noreferrer"><span data-i18n="bench.source">Arbor 0.4.3 基准数据来源</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a></p>
+          <p class="bench-note" data-i18n="bench.sub">Arbor 0.4.7 实测于 Lin 0.22.0 GA（aarch64-macos，46/46 全量测试 def/speed/race 通过）；回环基准采自 Apple M6（12 核，32 GiB，-t 4 -c 64，零错误零重连）。</p>
+          <p class="bench-note"><a class="inline-link" href="https://github.com/lin-community/arbor/blob/main/docs/index.js" target="_blank" rel="noopener noreferrer"><span data-i18n="bench.source">Arbor 0.4.7 基准数据来源</span><svg aria-hidden="true" class="icon"><use href="#i-external"></use></svg></a></p>
           <div class="table-wrap" tabindex="0">
             <table class="data-table">
               <thead>
@@ -514,7 +514,7 @@ lin run .</code></pre>
         <a href="../">English</a>
         <a href="../vs/go-rust-spring/" data-i18n="footer.vs">对比 Go / Rust / Spring</a>
         <a href="../guides/quickstart/" data-i18n="footer.guide">快速上手指南</a>
-        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove 0.8.3</a>
+        <a href="https://lin-community.github.io/grove/" target="_blank" rel="noopener noreferrer">Grove 0.9.0</a>
         <a href="https://lin-community.github.io/acorn/" target="_blank" rel="noopener noreferrer">Acorn 0.1.1</a>
         <a href="https://github.com/lin-community/arbor/blob/main/README.md" id="readmeLink" target="_blank" rel="noopener noreferrer" data-i18n="footer.readme">使用指南</a>
         <a href="../llms-full.txt" target="_blank" rel="noopener noreferrer">llms-full.txt</a>

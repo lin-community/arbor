@@ -4,7 +4,7 @@
   const I18N = {
     en: {
       "meta.title": "Arbor · Full-Stack Web Framework for Lin Programming Language (Lin Lang)",
-      "meta.desc": "Arbor 0.4.3 is a full-stack web framework for the Lin Programming Language (Lin Lang). Serve HTTP, WebSocket, SSE and MCP on one port, embed your SPA into a single native binary, and configure features for lin.toml.",
+      "meta.desc": "Arbor 0.4.7 is a full-stack web framework for the Lin Programming Language (Lin Lang). Serve HTTP, WebSocket, SSE and MCP on one port, embed your SPA into a single native binary, and configure features for lin.toml.",
       "nav.skip": "Skip to content",
       "nav.label": "Main navigation",
       "nav.resources": "Resources",
@@ -31,7 +31,7 @@
       "start.title": "Start a web server",
       "start.sub": "Register a public GET route and read a name from its path.",
       "start.setup": "Create a Lin project",
-      "start.requires": "Install Lin ≥ 0.22.0-rc.1",
+      "start.requires": "Install Lin ≥ 0.22.0",
       "start.save": "Save the example as hello.lin",
       "start.file": "Place it next to lin.toml in the project root.",
       "start.run": "Start the server",
@@ -91,15 +91,15 @@
       "bench.tab.p16": "Pipelining",
       "bench.tab.rss": "Peak RSS",
       "bench.raw": "Test conditions and raw data",
-      "bench.source": "Arbor 0.4.3 benchmark figures",
+      "bench.source": "Arbor 0.4.7 benchmark figures",
       "bench.chart.p1.title": "Keep-alive throughput · p=1",
       "bench.chart.p1.hint": "Higher is better",
       "bench.chart.p16.title": "Pipelined throughput · p=16",
       "bench.chart.p16.hint": "Higher is better",
       "bench.chart.rss.title": "Peak resident memory · p=1",
       "bench.chart.rss.hint": "Lower is better",
-      "bench.footnote": "Arbor 0.4.3 SmartHttpAdapter serves /healthz (512 B JSON), real registered /ping (476 B), and dynamic /hello/:name (484 B) — all with five security headers — vs 102–141 B /ping references on smart-http 0.2.0, Lin std.http, and Go 1.27.5 net/http.",
-      "bench.sub": "Apple M6, 12 cores, 32 GiB RAM, macOS, Lin 0.22.0-rc.1 (--opt speed), -t 4 -c 64, 0 errors, 0 reconnects.",
+      "bench.footnote": "Arbor 0.4.7 in-process Lin 0.22.0 GA highlights: SmartHttpHealthzFastPath 1.7 us (0 B/0 allocs), HealthzFastPath 180.1 ns, DispatchApi 537.0 ns, StatelessAuthVerifyCached 611.1 ns. Loopback chart preserves Apple M6 Arbor 0.4.3 SmartHttpAdapter /healthz (512 B JSON), /ping (476 B), and /hello/:name (484 B) — all with 5 security headers — vs smart-http 0.2.0, Lin std.http, and Go 1.27.5 net/http.",
+      "bench.sub": "Arbor 0.4.7 verified on Lin 0.22.0 GA (aarch64-macos, 46/46 tests def/speed/race); loopback chart measured on Apple M6 (12 cores, 32 GiB RAM, -t 4 -c 64, 0 errors, 0 reconnects).",
       "bench.col.server": "Stack / endpoint",
       "bench.col.p1": "p=1 RPS",
       "bench.col.p16": "p=16 RPS",
@@ -129,7 +129,7 @@
     },
     zh: {
       "meta.title": "Arbor · Lin 编程语言全栈 Web 框架（Lin Programming Language）",
-      "meta.desc": "Arbor 0.4.3 是面向 Lin 编程语言（Lin Programming Language / Lin Lang）的全栈 Web 框架：单端口四合一（HTTP+WebSocket+SSE+MCP）、@Embed 单二进制、零反射路由与可选三级等保/国密 TLCP/抗量子合规栈。",
+      "meta.desc": "Arbor 0.4.7 是面向 Lin 编程语言（Lin Programming Language / Lin Lang）的全栈 Web 框架：单端口四合一（HTTP+WebSocket+SSE+MCP）、@Embed 单二进制、零反射路由与可选三级等保/国密 TLCP/抗量子合规栈。",
       "nav.skip": "跳到正文",
       "nav.label": "主导航",
       "nav.resources": "相关资源",
@@ -156,7 +156,7 @@
       "start.title": "启动第一个服务",
       "start.sub": "注册一条公开的 GET 路由，从路径中读取名字。",
       "start.setup": "创建 Lin 项目",
-      "start.requires": "安装 Lin ≥ 0.22.0-rc.1",
+      "start.requires": "安装 Lin ≥ 0.22.0",
       "start.save": "将示例保存为 hello.lin",
       "start.file": "文件放在项目根目录，与 lin.toml 同级。",
       "start.run": "启动服务",
@@ -216,15 +216,15 @@
       "bench.tab.p16": "管线化",
       "bench.tab.rss": "峰值内存",
       "bench.raw": "测试条件与完整数据",
-      "bench.source": "Arbor 0.4.3 基准数据来源",
+      "bench.source": "Arbor 0.4.7 基准数据来源",
       "bench.chart.p1.title": "长连接吞吐量 · p=1",
       "bench.chart.p1.hint": "越高越好",
       "bench.chart.p16.title": "管线化吞吐量 · p=16",
       "bench.chart.p16.hint": "越高越好",
       "bench.chart.rss.title": "峰值常驻内存 · p=1",
       "bench.chart.rss.hint": "越低越好",
-      "bench.footnote": "Arbor 0.4.3 SmartHttpAdapter 实测 /healthz（512 B JSON）、真实注册路由 /ping（476 B）与动态参数路由 /hello/:name（484 B），均携带 5 项安全响应头；smart-http 0.2.0、Lin std.http 与 Go 1.27.5 net/http 参考项为 102–141 B 极简 /ping。",
-      "bench.sub": "Apple M6，12 核，32 GiB 内存，macOS，Lin 0.22.0-rc.1（--opt speed），-t 4 -c 64，零请求错误，零重连。",
+      "bench.footnote": "Arbor 0.4.7（Lin 0.22.0 GA）进程内实测：SmartHttpHealthzFastPath 1.7 us（0 B/0 allocs）、HealthzFastPath 180.1 ns、DispatchApi 537.0 ns、StatelessAuthVerifyCached 611.1 ns。回环柱状图保留 Apple M6 上 Arbor 0.4.3 SmartHttpAdapter 携带 5 项安全响应头的 /healthz、/ping、/hello/:name 对比参考。",
+      "bench.sub": "Arbor 0.4.7 实测于 Lin 0.22.0 GA（aarch64-macos，46/46 全量测试 def/speed/race 通过）；回环基准采自 Apple M6（12 核，32 GiB，-t 4 -c 64，零错误零重连）。",
       "bench.col.server": "服务端与端点",
       "bench.col.p1": "p=1 RPS",
       "bench.col.p16": "p=16 RPS",
@@ -1136,10 +1136,10 @@ arbor db check-rolling .
     const filters = compressFeatures(selected);
     let toml;
     if (isDefaultStarter) {
-      toml = `[dependencies]\n# default = ["starter"]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.3" }`;
+      toml = `[dependencies]\n# default = ["starter"]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.7" }`;
     } else {
       const list = filters.map(name => `"${name}"`).join(", ");
-      toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.3", features = [${list}] }`;
+      toml = `[dependencies]\narbor = { pkg = "lin-community/arbor", version = ">=0.4.7", features = [${list}] }`;
     }
     byId("tomlOutput").querySelector("code").innerHTML = highlightToml(toml);
 
