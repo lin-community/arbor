@@ -60,13 +60,13 @@ jobs:
         run: lin check --deny-warnings --include-tests ./cmd/arbor
 
       - name: Check minimal core
-        run: lin check --deny-warnings --features "" .
+        run: lin check --deny-warnings --include-tests --features "" .
 
       - name: Check minimal core (wasm32-wasi)
         run: lin check --target wasm32-wasi --deny-warnings --features "" .
 
       - name: Check LEGO features
-        run: lin check --deny-warnings --features lego .
+        run: lin check --deny-warnings --include-tests --features lego .
 
       - name: Check examples
         shell: bash

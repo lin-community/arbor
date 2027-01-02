@@ -281,9 +281,9 @@ deps = ["tls"]
 name = "dep_loom_ui"
 git = "https://github.com/lin-community/loom-ui.git"
 requested = "version:>=0.1.2"
-rev = "d2b7d63e4c395a0ea89218ddd37b5526b9fd5080"
+rev = "bfdaf47a8749307658fbd477f3717751b8503501"
 pkg = "lin-community/loom-ui"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -299,9 +299,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "dep_mcp"
 git = "https://github.com/lin-community/mcp.git"
 requested = "version:>=0.1.5"
-rev = "a45a59e033bd2ec0250aa983be0132b172057fa6"
+rev = "3424ed7c06739b914ff61c74a7a2c273a49809ed"
 pkg = "lin-community/mcp"
-version = "0.1.7"
+version = "0.1.8"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["json_schema", "smart_http"]
 
@@ -329,9 +329,9 @@ deps = ["grove", "grpc", "resilience"]
 name = "dep_openapi"
 git = "https://github.com/lin-community/openapi.git"
 requested = "version:>=0.1.4"
-rev = "03410fd419c5a49a4a1b61e73d4adf58ab9973cc"
+rev = "b76a0b8ec443134aed1768546ebb88ae4538c5ec"
 pkg = "lin-community/openapi"
-version = "0.1.5"
+version = "0.1.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -554,9 +554,9 @@ deps = ["gzip", "xml"]
 name = "dotenv"
 git = "https://github.com/lin-community/dotenv.git"
 requested = "version:>=0.1.4"
-rev = "afc38215bffba8c8825ad40b9376085cf4609c12"
+rev = "938c40c5fa304f3a9ca74e2c6322abf4e8603432"
 pkg = "lin-community/dotenv"
-version = "0.1.8"
+version = "0.1.9"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -599,18 +599,18 @@ registry = "https://linlang-dev.github.io/packages"
 name = "fsnotify"
 git = "https://github.com/lin-community/fsnotify.git"
 requested = "version:>=0.1.1"
-rev = "61cb7bcc3713ccfd2f63a03bd3452d7c4dffc2cf"
+rev = "34eb1458c49afc7913ac5f16d4d0b2f68c0ae14c"
 pkg = "lin-community/fsnotify"
-version = "0.1.5"
+version = "0.1.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "gen_kit"
 git = "https://github.com/lin-community/gen-kit.git"
 requested = "version:>=0.1.0"
-rev = "9647c97b8645c4bee4e61db25cdfebd56b161f13"
+rev = "f4d99f7012e07cc448d2897ad5b57165d1bd29c0"
 pkg = "lin-community/gen-kit"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -676,9 +676,9 @@ deps = ["gzip"]
 name = "ip_trie"
 git = "https://github.com/lin-community/ip-trie.git"
 requested = "version:>=0.1.3"
-rev = "780671214d2b6526757a1efde46b6f005fdabb9c"
+rev = "4ca93730fc006bb414a1b83914f450e8db4ffc0f"
 pkg = "lin-community/ip-trie"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -704,18 +704,18 @@ registry = "https://linlang-dev.github.io/packages"
 name = "magic_mime"
 git = "https://github.com/lin-community/magic-mime.git"
 requested = "version:>=0.1.2"
-rev = "ec0c9efa10b13ff11f42dc7e04bfe36e558722ff"
+rev = "9704d1a53941f8bef982c4e174f4dc5d18238233"
 pkg = "lin-community/magic-mime"
-version = "0.1.3"
+version = "0.1.4"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "migrate"
 git = "https://github.com/lin-community/migrate.git"
 requested = "version:>=0.1.2"
-rev = "47b5a542003af10404b6e5d45f645186de56e030"
+rev = "6402704567e8df8a0a31462b5226517044cc5a1d"
 pkg = "lin-community/migrate"
-version = "0.1.3"
+version = "0.1.4"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -798,9 +798,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "router"
 git = "https://github.com/lin-community/router.git"
 requested = "version:>=0.1.14"
-rev = "51eeaf1a6168e52bb2dda54a17329d8ae1814924"
+rev = "df83a4e00f30b8c10c27cd64fd47d4f2c49ba057"
 pkg = "lin-community/router"
-version = "0.2.0"
+version = "0.2.1"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -817,27 +817,27 @@ deps = ["bytes", "smart_socket"]
 name = "smart_socket"
 git = "https://github.com/lin-community/smart-socket.git"
 requested = "version:>=0.2.6"
-rev = "df525afb119d4926b3bc5d25fd7af09b3a323168"
+rev = "a16e4eafc3059c1f6141ad88fc5a2943bedf5ca9"
 pkg = "lin-community/smart-socket"
-version = "0.2.9"
+version = "0.2.10"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "sql_builder"
 git = "https://github.com/lin-community/sql-builder.git"
 requested = "version:>=0.1.4"
-rev = "f5333357fc49b73fe940f19a215ae6def61c65ad"
+rev = "33df0f2559bff0db8440f46163d6e0fa389f9c8f"
 pkg = "lin-community/sql-builder"
-version = "0.1.5"
+version = "0.1.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "storage_eng"
 git = "https://github.com/lin-community/storage.git"
 requested = "version:>=0.1.2"
-rev = "99175993e5eea20741b9dc69eb7b914f54208dc8"
+rev = "d04a23d217a3cc7f311075b00f4513e7e183ae2c"
 pkg = "lin-community/storage"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -900,9 +900,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "uuid"
 git = "https://github.com/lin-community/uuid.git"
 requested = "version:>=0.1.6"
-rev = "704d54d9607b316ac0b48b2233a8d8bacba2436f"
+rev = "226af83a1ba1ac201133aebe2ba6688e8bcf63aa"
 pkg = "lin-community/uuid"
-version = "0.1.7"
+version = "0.1.8"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]

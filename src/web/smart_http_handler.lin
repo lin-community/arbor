@@ -18,7 +18,7 @@ import uuid
 import arbor.core as tcore
 import arbor.security as tsec
 
-const FAST_HEALTHZ_BODY: String = #"{"status":"ok","version":"0.4.6"}"#
+const FAST_HEALTHZ_BODY: String = #"{"status":"ok","version":"0.4.7"}"#
 const FAST_READYZ_BODY: String = #"{"status":"ready"}"#
 
 fun LookupRawHeaderCI(rawHdrs: Slice[smart_http.HeaderEntry], name: String) -> ?String {

@@ -1,0 +1,485 @@
+//! Permanent S-tier negative, security, boundary, redaction, rate-limit, probe, and multi-worker parity tests.
+
+@file:When(BuildTarget.IS_TEST)
+
+import arbor.core as tcore
+import arbor.data as tdata
+import arbor.security as tsec
+import arbor.web as tweb
+import core.atomic
+import grove.log
+import sql_builder
+import std.json
+import std.sync
+import std.testing
+import std.time
+
+@Test
+fun TestSTier01_DispatchRfc9457ProbesAndLifecycleDrain(t: ^testing.Test) {
+	var cfg = tcore.ArborConfig.Default()
+	cfg.env = .Prod
+	cfg.jwtSecret = "S9#vK2$mP7@nQ4!xR8&wT5^yB3*cF6+zA1"
+	let app = t.AssertOk(tweb.ArborApp.New(cfg))
+
+	_ = t.AssertOk(app.GetPublic("/api/v1/items/:id", "public item read") { ctx, _body =>
+		let id = ctx.ParamOr("id", "")
+		if id == "bad" {
+			return .Err(tcore.ArborError.Unprocessable("VALIDATION_FAILED", "invalid item fields", [
+				tcore.FieldError.New("id", "INVALID_FORMAT", "id must be numeric"),
+				tcore.FieldError.New("qty", "OUT_OF_RANGE", "qty must be >= 1"),
+			]))
+		}
+		if id == "boom" {
+			panic "internal sqlite://admin:supersecret@10.2.3.4/prod crash"
+		}
+		if id == "limit" {
+			return .Err(tcore.ArborError.TooManyRequests("burst limit exceeded", 15))
+		}
+		.Ok(tweb.Json(#"{"id":""# + id + #"","page":""# + ctx.QueryOr("page", "1") + "\"}"))
+	})
+
+	// 1. Before MarkReady(): /healthz -> 200 with VERSION, /readyz -> 503 starting.
+	let h0 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/healthz" })
+	t.Equal(h0.status, 200, "starting /healthz must return 200")
+	t.Equal(h0.body, #"{"status":"ok","version":""# + tcore.VERSION + "\"}", "/healthz version matches VERSION")
+	let r0 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/readyz" })
+	t.Equal(r0.status, 503, "starting /readyz must return 503")
+	t.Equal(r0.body, #"{"status":"starting"}"#, "starting /readyz payload")
+
+	// 2. After MarkReady(): /readyz -> 200 ready; fast-path TryFastProbe matches DispatchRequest.
+	app.MarkReady()
+	let r1 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/readyz" })
+	t.Equal(r1.status, 200, "ready /readyz must return 200")
+	t.Equal(r1.body, #"{"status":"ready"}"#, "ready /readyz payload")
+	let fpHealth = t.AssertSome(app.TryFastProbe("GET", "/healthz"))
+	t.Equal(fpHealth.status, 200, "TryFastProbe /healthz -> 200")
+	t.Equal(fpHealth.body, h0.body, "TryFastProbe /healthz matches DispatchRequest")
+	let fpReady = t.AssertSome(app.TryFastProbe("GET", "/readyz"))
+	t.Equal(fpReady.status, 200, "TryFastProbe /readyz -> 200")
+	t.Equal(fpReady.body, r1.body, "TryFastProbe /readyz matches DispatchRequest")
+
+	// 3. Valid param + query dispatch.
+	let okResp = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/items/42?page=3" })
+	t.Equal(okResp.status, 200, "param route 200")
+	t.Equal(okResp.body, #"{"id":"42","page":"3"}"#, "param and query extracted cleanly")
+
+	// 4. 404 Not Found -> RFC 9457 application/problem+json.
+	let r404 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/does-not-exist" })
+	t.Equal(r404.status, 404, "unknown route -> 404")
+	t.Equal(r404.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "404 uses RFC 9457 content-type")
+	let pd404 = t.AssertOk(json.Parse(r404.body))
+	t.Assert(pd404.Get("trace_id").IsSome(), "404 RFC 9457 includes trace_id")
+	t.Equal(r404.body.Contains(#""code":"ROUTE_NOT_FOUND""#), true, "404 code ROUTE_NOT_FOUND")
+	t.Equal(r404.body.Contains(#""instance":"/api/v1/does-not-exist""#), true, "404 instance echoes path")
+
+	// 5. 405 Method Not Allowed -> RFC 9457 + Allow header.
+	let r405 = app.DispatchRequest(tweb.ArborRequest{ method: "DELETE"; path: "/api/v1/items/42" })
+	t.Equal(r405.status, 405, "disallowed method -> 405")
+	t.Equal(r405.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "405 uses RFC 9457 content-type")
+	let allowHdr = r405.headers.Get("Allow") ?? ""
+	t.Equal(allowHdr.Contains("GET"), true, "405 Allow includes GET")
+	t.Equal(allowHdr.Contains("HEAD"), true, "405 Allow includes HEAD")
+
+	// 6. 422 Unprocessable with structured FieldError array.
+	let r422 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/items/bad" })
+	t.Equal(r422.status, 422, "validation error -> 422")
+	t.Equal(r422.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "422 uses RFC 9457")
+	t.Equal(r422.body.Contains(#""field":"id""#), true, "422 includes field id")
+	t.Equal(r422.body.Contains(#""field":"qty""#), true, "422 includes field qty")
+
+	// 7. 429 Too Many Requests -> RFC 9457 + Retry-After header.
+	let r429 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/items/limit" })
+	t.Equal(r429.status, 429, "rate limit error -> 429")
+	t.Equal(r429.headers.Get("Retry-After") ?? "", "15", "429 preserves Retry-After header")
+
+	// 8. Handler panic recovery in prod mode -> 500 RFC 9457 with zero internal/secret/IP leak!
+	let r500 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/items/boom" })
+	t.Equal(r500.status, 500, "handler panic recovered as 500")
+	t.Equal(r500.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "panic uses RFC 9457")
+	t.Equal(r500.body.Contains("supersecret"), false, "prod panic MUST NOT leak secret")
+	t.Equal(r500.body.Contains("10.2.3.4"), false, "prod panic MUST NOT leak internal IP")
+	t.Equal(r500.body.Contains(#""code":"HANDLER_PANIC""#), true, "panic code recorded")
+	t.Equal(app.InFlightCount(), 0, "in-flight counter drains to 0 after panic")
+
+	// 9. Graceful drain: /healthz stays 200, /readyz flips to 503 draining, app routes reject with 503.
+	_ = app.BeginShutdown()
+	t.Equal(
+		app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/healthz" }).status,
+		200,
+		"draining /healthz -> 200",
+	)
+	let rDrain = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/readyz" })
+	t.Equal(rDrain.status, 503, "draining /readyz -> 503")
+	t.Equal(rDrain.body, #"{"status":"draining"}"#, "draining /readyz payload")
+	let rAppDrain = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/items/42" })
+	t.Equal(rAppDrain.status, 503, "app route rejected with 503 while draining")
+	t.Equal(rAppDrain.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "draining 503 is RFC 9457")
+
+	app.MarkStopped()
+	t.Equal(app.Lifecycle(), tweb.LifecycleState.Stopped, "lifecycle transitioned to Stopped")
+	t.Equal(
+		app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/readyz" }).status,
+		503,
+		"stopped /readyz -> 503",
+	)
+}
+
+@Test
+fun TestSTier02_AuthInvalidTokensUnauthorizedAndPolicyGuards(t: ^testing.Test) {
+	let profile = t.AssertOk(tsec.StandardProfile.FromMasterSecret("k1", "s-tier-master-secret-entropy-0123456789abcdef"))
+	defer {
+		profile.Close()
+	}
+	let clockMs = box 1750000000000
+	let codec = t.AssertOk(tsec.StatelessTokenCodec.NewWithClock(profile, "k1", "arbor-s-tier", 600, 86400, .Some(=> *clockMs)))
+	let principal = tcore.Principal{
+		subjectId: "usr_sec"
+		tenantId: "tenant_sec"
+		roles: ["member"]
+		authMethods: ["pwd"]
+		sessionId: "sess_sec"
+	}
+	let pair = t.AssertOk(codec.IssuePair(principal))
+
+	// 1. Negative Bearer token matrix: missing, empty, garbage, truncated, tampered byte, wrong prefix.
+	let badAuthHeaders: List[String] = [
+		"",
+		"Bearer ",
+		"Bearer not-a-valid-token",
+		"Bearer a.b",
+		"Basic dXNlcjpwYXNz",
+		"Bearer " + pair.accessToken.Slice(0, pair.accessToken.Len() - 4),
+		"Bearer " + pair.accessToken + "A",
+	]
+	var i: I64 = 0
+	for i < badAuthHeaders.Len() {
+		let h = Map[String, String].New()
+		if badAuthHeaders[i].Len() > 0 {
+			h.Set("Authorization", badAuthHeaders[i])
+		}
+		match tsec.AuthenticateDualTrack(codec, "POST", h, "arbor_session", "arbor_csrf") {
+			.Ok(_) => t.Fail("invalid Authorization header must be rejected: case " + i.ToString())
+			.Err(e) => t.Equal(e.kind, tcore.ArborErrorKind.Unauthorized, "invalid auth -> 401 Unauthorized")
+		}
+		i += 1
+	}
+
+	// 2. Expired token must be rejected even if signature was valid.
+	*clockMs += 601000
+	let expHdr = Map[String, String].New()
+	expHdr.Set("Authorization", "Bearer " + pair.accessToken)
+	match tsec.AuthenticateDualTrack(codec, "GET", expHdr, "arbor_session", "arbor_csrf") {
+		.Ok(_) => t.Fail("expired token must fail auth")
+		.Err(e) => t.Equal(e.code, "TOKEN_EXPIRED", "expired token -> TOKEN_EXPIRED")
+	}
+
+	// 3. Fresh token + Browser Cookie CSRF mismatch & cross-site mutation blocked (403).
+	let pair2 = t.AssertOk(codec.IssuePair(principal))
+	let cookieBadCsrf = Map[String, String].New()
+	cookieBadCsrf.Set("Cookie", "arbor_session=" + pair2.accessToken + "; arbor_csrf=good_csrf_token_012345")
+	cookieBadCsrf.Set("X-CSRF-Token", "wrong_csrf_token_999999")
+	match tsec.AuthenticateDualTrack(codec, "PUT", cookieBadCsrf, "arbor_session", "arbor_csrf") {
+		.Ok(_) => t.Fail("mismatched CSRF token must be rejected")
+		.Err(e) => t.Equal(e.kind, tcore.ArborErrorKind.Forbidden, "CSRF mismatch -> 403 Forbidden")
+	}
+
+	cookieBadCsrf.Set("X-CSRF-Token", "good_csrf_token_012345")
+	cookieBadCsrf.Set("Sec-Fetch-Site", "cross-site")
+	match tsec.AuthenticateDualTrack(codec, "DELETE", cookieBadCsrf, "arbor_session", "arbor_csrf") {
+		.Ok(_) => t.Fail("cross-site DELETE must be blocked")
+		.Err(e) => t.Equal(e.code, "CSRF_CROSS_SITE", "cross-site mutation -> CSRF_CROSS_SITE")
+	}
+
+	// 4. ARBOR001 fail-closed route sugar: empty policyName or empty publicReason rejected.
+	let app = t.AssertOk(tweb.ArborApp.New(tcore.ArborConfig.Default()))
+	match app.Post("/api/v1/orders", "", (_ctx, _b) => .Ok(tweb.Json("{}"))) {
+		.Ok(_) => t.Fail("empty policyName must be rejected by ARBOR001")
+		.Err(e) => t.Equal(e.code, "ARBOR001", "empty policyName -> ARBOR001")
+	}
+	match app.GetPublic("/api/v1/public-noreason", "   ", (_ctx, _b) => .Ok(tweb.Text("no"))) {
+		.Ok(_) => t.Fail("blank publicReason must be rejected by ARBOR001")
+		.Err(e) => t.Equal(e.code, "ARBOR001", "blank publicReason -> ARBOR001")
+	}
+}
+
+@Test
+fun TestSTier03_HeaderPathSqlAndCrlfInjectionBoundaries(t: ^testing.Test) {
+	// 1. Response header CRLF / NUL injection dropped; attachment filename sanitized (RFC 5987).
+	let resp = tweb.Text("ok")
+		.WithHeader("X-Safe", "clean-value")
+		.WithHeader("X-Crlf", "good\r\nSet-Cookie: pwned=1")
+		.WithHeader("X-Lf", "good\nEvil: 1")
+		.WithHeader("X-Bad\r\nName", "val")
+		.WithHeader("X-Nul", "a\0b")
+		.WithAttachmentFilename("../../evil\"\r\nname.txt")
+	t.Equal(resp.headers.Get("X-Safe") ?? "", "clean-value", "safe header preserved")
+	t.Equal(resp.headers.Has("X-Crlf"), false, "CRLF value header dropped")
+	t.Equal(resp.headers.Has("X-Lf"), false, "LF value header dropped")
+	t.Equal(resp.headers.Has("X-Bad\r\nName"), false, "CRLF name header dropped")
+	t.Equal(resp.headers.Has("X-Nul"), false, "NUL value header dropped")
+	let disp = resp.headers.Get("Content-Disposition") ?? ""
+	t.Equal(disp.Contains("\r"), false, "attachment disposition has no CR")
+	t.Equal(disp.Contains("\n"), false, "attachment disposition has no LF")
+	t.Equal(disp.StartsWith("attachment; filename="), true, "attachment disposition well-formed")
+
+	// FileRange rejects CRLF in contentType and negative offset.
+	match tweb.ArborResponse.FileRange(200, "public/a.txt", 0, -1, "text/plain\r\nX-Inject: 1") {
+		.Ok(_) => t.Fail("CRLF Content-Type must be rejected")
+		.Err(e) => t.Equal(e.code, "INVALID_CONTENT_TYPE", "CRLF Content-Type rejected")
+	}
+	match tweb.ArborResponse.FileRange(200, "public/a.txt", -5, -1, "text/plain") {
+		.Ok(_) => t.Fail("negative offset must be rejected")
+		.Err(e) => t.Equal(e.code, "INVALID_FILE_OFFSET", "negative offset rejected")
+	}
+
+	// 2. SSE CR/LF injection rejected in eventName and id.
+	let sse = tweb.SseStream.New()
+	match sse.Send("token\r\nevent: fake", "1", "hi") {
+		.Ok(_) => t.Fail("CRLF in SSE event name must be rejected")
+		.Err(e) => t.Equal(e.kind, tcore.ArborErrorKind.BadRequest, "SSE event CRLF -> BadRequest")
+	}
+	match sse.Send("token", "1\ndata: injected", "hi") {
+		.Ok(_) => t.Fail("LF in SSE id must be rejected")
+		.Err(e) => t.Equal(e.kind, tcore.ArborErrorKind.BadRequest, "SSE id LF -> BadRequest")
+	}
+
+	// 3. Path traversal & smuggling rejection across ResolveSafeStaticPath & ValidateSendFilePath.
+	let badPaths: List[String] = [
+		"../etc/passwd", "sub/../../etc/passwd", "%2e%2e/etc/passwd", "%2E%2E/%2fetc/shadow",
+		"foo%5cbar", "file%00.png", #"a\..\b.txt"#, "C:/Windows/win.ini", "//etc/passwd",
+		"./secret.txt", "ok.txt?download=1", "ok.txt#frag", "bad\r\npath.txt", "",
+	]
+	var pi: I64 = 0
+	for pi < badPaths.Len() {
+		match tweb.ResolveSafeStaticPath("assets", badPaths[pi]) {
+			.Ok(resolved) => t.Fail("path traversal must be blocked: " + badPaths[pi] + " -> " + resolved)
+			.Err(_) => {}
+		}
+		pi += 1
+	}
+	let safeStatic = t.AssertOk(tweb.ResolveSafeStaticPath("assets", "/img/logo.png"))
+	t.Equal(safeStatic, "assets/img/logo.png", "legitimate nested static path allowed")
+
+	// 4. SQL injection neutralization (parameterized tenant cond + SQL literal redaction + Idempotency-Key).
+	let sqliTenant = "t1' OR '1'='1; DROP TABLE users;--"
+	let resolver = t.AssertOk(tcore.TrustedProxyResolver.FromCidrs(["127.0.0.1/32"]))
+	let sqliCtx = tcore.ArborRequestContext.New(
+		"127.0.0.1:9000",
+		Map[String, String].New(),
+		resolver,
+		time.Duration.FromSeconds(5),
+	)
+	sqliCtx.SetActor(tcore.Principal{
+		subjectId: "u1"
+		tenantId: sqliTenant
+		roles: ["member"]
+		authMethods: ["pwd"]
+		sessionId: "s1"
+	})
+	let cond = t.AssertOk(tsec.TenantActiveCond(sqliCtx))
+	let built = t.AssertOk(sql_builder.SelectBuilder.New().From("orders").Columns(["id"]).Where(cond).Build(.Postgres))
+	t.Equal(built.sql.Contains("DROP TABLE"), false, "SQL injection payload NEVER interpolated into SQL text")
+	t.Equal(built.sql.Contains("$1"), true, "tenant_id strictly bound as parameter $1")
+
+	let rawSql = "SELECT * FROM users WHERE email = 'alice@example.com' AND secret = 's''uperval\\'' AND pin = '987654'"
+	let redactedSql = tcore.RedactSqlLiterals(rawSql)
+	t.Equal(redactedSql.Contains("alice@example.com"), false, "email literal redacted from SQL")
+	t.Equal(redactedSql.Contains("uperval"), false, "escaped quote secret literal redacted from SQL")
+	t.Equal(redactedSql.Contains("987654"), false, "pin literal redacted from SQL")
+
+	// Malicious Idempotency-Key inputs (too short, CRLF, SQL quote, spaces) rejected.
+	let badKeys: List[String] = [
+		"short", "idem_key_with_quote'OR'1=1", "idem_key_with_crlf\r\nX:1",
+		"idem key with spaces 12345",
+	]
+	var ki: I64 = 0
+	for ki < badKeys.Len() {
+		match tdata.ValidateIdempotencyKey(badKeys[ki]) {
+			.Ok(_) => t.Fail("invalid Idempotency-Key must be rejected: " + badKeys[ki])
+			.Err(e) => t.Equal(e.code, "INVALID_IDEMPOTENCY_KEY", "bad Idempotency-Key rejected")
+		}
+		ki += 1
+	}
+}
+
+@Test
+fun TestSTier04_RateLimitEnforcementAndSecretLogRedaction(t: ^testing.Test) {
+	// 1. BoundedRateLimitStore enforcement + bucket isolation + invalid parameter rejection.
+	match tdata.BoundedRateLimitStore.New(0) {
+		.Ok(_) => t.Fail("zero maxKeysPerPolicy must fail")
+		.Err(e) => t.Equal(e.code, "INVALID_RATELIMIT_CAP", "zero cap rejected")
+	}
+	let rl = t.AssertOk(tdata.BoundedRateLimitStore.New(128))
+	match rl.Allow("bucket:bad", 0, time.Duration.FromSeconds(1)) {
+		.Ok(_) => t.Fail("zero limit must fail")
+		.Err(e) => t.Equal(e.code, "INVALID_RATELIMIT", "zero limit rejected")
+	}
+	var allowedCount: I64 = 0
+	var deniedCount: I64 = 0
+	var i: I64 = 0
+	for i < 8 {
+		let dec = t.AssertOk(rl.Allow("ip:198.51.100.7", 3, time.Duration.FromSeconds(60)))
+		if dec.allowed {
+			allowedCount += 1
+		} else {
+			deniedCount += 1
+			t.Assert(dec.retryAfterSec >= 1, "rate-limited decision sets retryAfterSec >= 1")
+		}
+		i += 1
+	}
+	t.Equal(allowedCount, 3, "exact burst of 3 allowed")
+	t.Equal(deniedCount, 5, "excess 5 requests rate-limited")
+	// Separate bucket remains unaffected.
+	let otherDec = t.AssertOk(rl.Allow("ip:198.51.100.8", 3, time.Duration.FromSeconds(60)))
+	t.Equal(otherDec.allowed, true, "independent bucket is not affected by another bucket's burst")
+
+	// Wire rate-limit middleware into ArborApp and verify 429 RFC 9457 + Retry-After header.
+	let app = t.AssertOk(tweb.ArborApp.New(tcore.ArborConfig.Default()))
+	app.Use { next =>
+		(ctx, body) => {
+			let d = try rl.Allow("route:" + ctx.ClientIp(), 2, time.Duration.FromSeconds(30))
+			if !d.allowed {
+				return .Err(tcore.ArborError.TooManyRequests("too many requests", d.retryAfterSec))
+			}
+			next(ctx, body)
+		}
+	}
+	_ = t.AssertOk(app.GetPublic("/api/v1/rl-ping", "rate-limit probe") { _ctx, _body => .Ok(tweb.Text("ok")) })
+	app.MarkReady()
+	t.Equal(
+		app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/rl-ping"; peerIp: "203.0.113.9" }).status,
+		200,
+		"1st allowed",
+	)
+	t.Equal(
+		app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/rl-ping"; peerIp: "203.0.113.9" }).status,
+		200,
+		"2nd allowed",
+	)
+	let r429 = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/rl-ping"; peerIp: "203.0.113.9" })
+	t.Equal(r429.status, 429, "3rd request rejected with 429")
+	t.Equal(r429.contentType, tcore.PROBLEM_JSON_CONTENT_TYPE, "429 is RFC 9457")
+	t.Assert((r429.headers.Get("Retry-After") ?? "").Len() > 0, "429 response carries Retry-After")
+
+	// 2. Secret & PII log redaction firewall (LogApp, LogAccess, LogSlowSql, masks, CapLogRecord).
+	let logger = t.AssertOk(tcore.ArborLogger.NewCaptured(tcore.LogConfig.Default()))
+	let fields = Map[String, String].New()
+	fields.Set("password", "P@ssw0rd_TOP_SECRET")
+	fields.Set("Authorization", "Bearer eyJhbGciOiJFZERTQSJ9.SECRET_JWT")
+	fields.Set("Cookie", "arbor_session=SECRET_COOKIE_VAL")
+	fields.Set("api_key", "sk-live-9988776655")
+	fields.Set("private_key", "-----BEGIN PRIVATE KEY-----")
+	fields.Set("db_password_v2", "db_secret_pw")
+	fields.Set("note", "line1\r\n{\"forged\":\"entry\"}")
+
+	let appLine = logger.LogApp(.None, "auth", log.Level.Info, "login attempt\r\nforged", fields)
+	t.Equal(appLine.Contains("P@ssw0rd_TOP_SECRET"), false, "password never leaks in log")
+	t.Equal(appLine.Contains("SECRET_JWT"), false, "Bearer token never leaks in log")
+	t.Equal(appLine.Contains("SECRET_COOKIE_VAL"), false, "Cookie never leaks in log")
+	t.Equal(appLine.Contains("sk-live-9988776655"), false, "api_key never leaks in log")
+	t.Equal(appLine.Contains("BEGIN PRIVATE KEY"), false, "private_key never leaks in log")
+	t.Equal(appLine.Contains("db_secret_pw"), false, "substring password key never leaks in log")
+	t.Equal(appLine.Contains("[REDACTED]"), true, "redaction marker present")
+	t.Equal(appLine.Contains("\n"), false, "raw LF stripped from NDJSON line")
+	t.Equal(appLine.Contains("\r"), false, "raw CR stripped from NDJSON line")
+
+	let sqlLine = logger.LogSlowSql(tcore.SlowSqlLogEntry{
+		traceId: "trc_sql_1"
+		tenantId: "t1"
+		sqlTemplate: "SELECT * FROM secrets WHERE token = 'tok_super_secret_123'"
+		paramCount: 1
+		durationMs: 250
+	})
+	t.Equal(sqlLine.Contains("tok_super_secret_123"), false, "LogSlowSql redacts SQL string literals")
+
+	t.Equal(tcore.MaskPhone("13812345678"), "138****5678", "MaskPhone masks middle digits")
+	t.Equal(tcore.MaskEmail("alice@example.com"), "a***@example.com", "MaskEmail masks local part")
+	t.Equal(tcore.MaskIdCard("110105199001011234"), "110***********1234", "MaskIdCard masks middle digits")
+
+	// CapLogRecord caps huge lines cleanly without panicking on multibyte UTF-8.
+	let big = String.Repeat("中", 120)
+	let capped = tcore.CapLogRecord(big, 128)
+	t.Assert(capped.Bytes().Len() <= 128, "CapLogRecord enforces maxBytes cap on multibyte UTF-8")
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestSTier05_ConcurrentMultiWorkerDispatchParity(t: ^testing.Test) {
+	var cfg = tcore.ArborConfig.Default()
+	cfg.env = .Prod
+	cfg.jwtSecret = "M8#kP3$vL9@nQ5!xR7&wT4^yB2*cF6+zA9"
+	let app = t.AssertOk(tweb.ArborApp.New(cfg))
+	_ = t.AssertOk(app.GetPublic("/api/v1/echo/:worker/:seq", "concurrent parity test") { ctx, _body =>
+		let w = ctx.ParamOr("worker", "?")
+		let s = ctx.ParamOr("seq", "?")
+		let q = ctx.QueryOr("tag", "none")
+		.Ok(tweb.Json(#"{"w":""# + w + #"","s":""# + s + #"","tag":""# + q + "\"}"))
+	})
+	app.MarkReady()
+
+	let workers: I64 = 8
+	let iters: I64 = 40
+	let okOps = box atomic.I64.New(0)
+	let badOps = box atomic.I64.New(0)
+	let wg = sync.WaitGroup.New()
+
+	var w: I64 = 0
+	for w < workers {
+		let wid = w
+		wg.Add(1)
+		_ = spawn {
+			var k: I64 = 0
+			for k < iters {
+				let mode = k % 5
+				if mode == 0 {
+					let r = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/healthz" })
+					if r.status == 200 && r.body.Contains(tcore.VERSION) {
+						_ = (*okOps).FetchAdd(1)
+					} else {
+						_ = (*badOps).FetchAdd(1)
+					}
+				} else if mode == 1 {
+					let r = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/readyz" })
+					if r.status == 200 && r.body == #"{"status":"ready"}"# {
+						_ = (*okOps).FetchAdd(1)
+					} else {
+						_ = (*badOps).FetchAdd(1)
+					}
+				} else if mode == 2 {
+					let path = "/api/v1/echo/" + wid.ToString() + "/" + k.ToString() + "?tag=t" + wid.ToString()
+					let want = #"{"w":""# + wid.ToString() + #"","s":""# + k.ToString() + #"","tag":"t"# +
+						wid.ToString() + "\"}"
+					let r = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: path })
+					if r.status == 200 && r.body == want {
+						_ = (*okOps).FetchAdd(1)
+					} else {
+						_ = (*badOps).FetchAdd(1)
+					}
+				} else if mode == 3 {
+					let r = app.DispatchRequest(tweb.ArborRequest{ method: "DELETE"; path: "/api/v1/echo/1/2" })
+					if r.status == 405 && r.contentType == tcore.PROBLEM_JSON_CONTENT_TYPE &&
+							(r.headers.Get("Allow") ?? "").Contains("GET") {
+						_ = (*okOps).FetchAdd(1)
+					} else {
+						_ = (*badOps).FetchAdd(1)
+					}
+				} else {
+					let r = app.DispatchRequest(tweb.ArborRequest{ method: "GET"; path: "/api/v1/missing/" + wid.ToString() })
+					if r.status == 404 && r.contentType == tcore.PROBLEM_JSON_CONTENT_TYPE {
+						_ = (*okOps).FetchAdd(1)
+					} else {
+						_ = (*badOps).FetchAdd(1)
+					}
+				}
+				k += 1
+			}
+			wg.Done()
+		}
+		w += 1
+	}
+	wg.Wait()
+
+	t.Equal((*badOps).Load(), 0, "zero parity mismatches across 8 concurrent workers")
+	t.Equal((*okOps).Load(), workers * iters, "all 320 concurrent multi-worker requests matched exact expected output")
+	t.Equal(app.InFlightCount(), 0, "in-flight counter cleanly returned to 0")
+}
