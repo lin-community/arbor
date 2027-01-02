@@ -8,6 +8,7 @@
 //!   event into `AuditChain`, and exposes guarded `/_admin/hot` + `/_admin/hot/revert` admin routes.
 
 import core.atomic
+import std.json
 import std.strings
 import arbor.core as tcore
 import arbor.security as tsec
@@ -409,7 +410,15 @@ def HotReloadManager {
 				app.GovernanceAudit(),
 			)
 			let activeAfter = mgr.RevertAll(ctx)
-			.Ok(ArborResponse.Json(200, #"{"reverted":true,"active_patch_id":"# + (activeAfter as I64).ToString() + "}"))
+			let w = json.Writer.WithCapacity(48)
+			w.BeginObject()
+			w.WriteField("reverted")
+			w.WriteBool(true)
+			w.Comma()
+			w.WriteField("active_patch_id")
+			w.WriteI64(activeAfter as I64)
+			w.EndObject()
+			.Ok(ArborResponse.Json(200, w.Finish()))
 		}
 		.Ok(.())
 	}

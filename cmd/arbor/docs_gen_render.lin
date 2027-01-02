@@ -181,15 +181,25 @@ fun RenderArchitectureMd(
 	sb.Append(arbor.VERSION)
 	sb.Append("). Do not hand-edit; re-run `arbor docs gen` after structural changes.\n\n")
 	sb.Append("## Runtime Profile\n\n")
-	sb.Append("| Dimension | Value |\n| --- | --- |\n")
-	sb.Append("| Application | `" + appName + "` |\n")
-	sb.Append("| Preset | `" + preset + "` |\n")
-	sb.Append("| UI Mode | `" + uiMode + "` |\n")
-	sb.Append("| Database Driver | `" + dbDriver + "` |\n")
-	sb.Append("| Crypto Profile | `" + cryptoProfile + "` |\n")
-	sb.Append("| External Config Source | `" + cfgSource + "` (`ARBOR006` external-only) |\n\n")
+	sb.Append("| Dimension | Value |\n| --- | --- |\n| Application | `")
+	sb.Append(appName)
+	sb.Append("` |\n| Preset | `")
+	sb.Append(preset)
+	sb.Append("` |\n| UI Mode | `")
+	sb.Append(uiMode)
+	sb.Append("` |\n| Database Driver | `")
+	sb.Append(dbDriver)
+	sb.Append("` |\n| Crypto Profile | `")
+	sb.Append(cryptoProfile)
+	sb.Append("` |\n| External Config Source | `")
+	sb.Append(cfgSource)
+	sb.Append("""
+		` (`ARBOR006` external-only) |
 
-	sb.Append("## Vertical-Slice Module Topology\n\n")
+		## Vertical-Slice Module Topology
+
+
+		""")
 	sb.Append("""
 		| Module | Entity | Files | Routes | Security Tests |
 		| --- | --- | --- | --- | --- |
@@ -198,29 +208,57 @@ fun RenderArchitectureMd(
 	var i: I64 = 0
 	for i < modules.Len() {
 		let m = modules[i]
-		sb.Append("| `" + m.name + "` | `" + m.entity + "` | " + m.files.Len().ToString() + " | " +
-			m.routes.Len().ToString() + " | " + m.securityTestCount.ToString() + "/8 |\n")
+		sb.Append("| `")
+		sb.Append(m.name)
+		sb.Append("` | `")
+		sb.Append(m.entity)
+		sb.Append("` | ")
+		sb.AppendI64(m.files.Len())
+		sb.Append(" | ")
+		sb.AppendI64(m.routes.Len())
+		sb.Append(" | ")
+		sb.AppendI64(m.securityTestCount)
+		sb.Append("/8 |\n")
 		i += 1
 	}
 
-	sb.Append("\n## Module Dependency Graph\n\n```mermaid\nflowchart TD\n")
-	sb.Append(#"    HTTP["HTTP Edge (ArborApp)"]\#n"#)
-	sb.Append("    DB[(\"Database (" + dbDriver + ")\")]\n")
+	sb.Append("""
+
+		## Module Dependency Graph
+
+		```mermaid
+		flowchart TD
+		    HTTP["HTTP Edge (ArborApp)"]
+		    DB[("Database (
+		""")
+	sb.Append(dbDriver)
+	sb.Append(")\")]\n")
 	var j: I64 = 0
 	for j < modules.Len() {
 		let m = modules[j]
-		let hId = m.name + "_handler"
-		let pId = m.name + "_policy"
-		let sId = m.name + "_service"
-		let rId = m.name + "_repo"
-		sb.Append("    HTTP --> " + hId + "[\"" + m.name + "/handler.lin\"]\n")
-		sb.Append("    " + hId + " --> " + pId + "[\"" + m.name + "/policy.lin\"]\n")
-		sb.Append("    " + hId + " --> " + sId + "[\"" + m.name + "/service.lin\"]\n")
-		sb.Append("    " + sId + " --> " + rId + "[\"" + m.name + "/repo.lin\"]\n")
-		sb.Append("    " + rId + " --> DB\n")
+		let mn = m.name
+		for edge in [
+			.("    HTTP --> ", "_handler[\"", "/handler.lin\"]\n"),
+			.("    " + mn + "_handler --> ", "_policy[\"", "/policy.lin\"]\n"),
+			.("    " + mn + "_handler --> ", "_service[\"", "/service.lin\"]\n"),
+			.("    " + mn + "_service --> ", "_repo[\"", "/repo.lin\"]\n"),
+		] {
+			sb.Append(edge.0)
+			sb.Append(mn)
+			sb.Append(edge.1)
+			sb.Append(mn)
+			sb.Append(edge.2)
+		}
+		sb.Append("    ")
+		sb.Append(mn)
+		sb.Append("_repo --> DB\n")
 		var di: I64 = 0
 		for di < m.serviceDeps.Len() {
-			sb.Append("    " + sId + " -.-> " + m.serviceDeps[di] + "_service\n")
+			sb.Append("    ")
+			sb.Append(mn)
+			sb.Append("_service -.-> ")
+			sb.Append(m.serviceDeps[di])
+			sb.Append("_service\n")
 			di += 1
 		}
 		j += 1

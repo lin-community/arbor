@@ -82,11 +82,20 @@ jobs:
       - name: Test default (starter)
         run: lin test --no-cache -j 1 .
 
+      - name: Test default (starter, --opt speed)
+        run: lin test --no-cache -j 1 --opt speed .
+
       - name: Test CLI
         run: lin test --no-cache -j 1 ./cmd/arbor
 
+      - name: Test CLI (--opt speed)
+        run: lin test --no-cache -j 1 --opt speed ./cmd/arbor
+
       - name: Test LEGO features
         run: lin test --no-cache -j 1 --features lego .
+
+      - name: Test LEGO features (--opt speed)
+        run: lin test --no-cache -j 1 --opt speed --features lego .
 
       - name: Race tests (Linux)
         if: runner.os == 'Linux'

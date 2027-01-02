@@ -1,6 +1,6 @@
 [package]
 name = "arbor"
-version = "0.4.5"
+version = "0.4.6"
 lin = ">=0.22.0"
 entry = "src"
 description = "Full-stack web framework rooted in Lin (companion to grove): Single-Port 4-in-1 (HTTP+WS+SSE+MCP), compile-time zero-reflection @Attribute + std.gen, std.hot Ed25519 signed live-reload, @Embed SPA & rolling migrations, vertical slices, and opt-in MLPS3/GM-TLCP/PQC compliance."

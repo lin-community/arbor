@@ -3,7 +3,7 @@
 import std.strings
 
 /// Semantic version of the `arbor` framework aligned with `lin.toml`.
-pub const VERSION: String = "0.4.4"
+pub const VERSION: String = "0.4.6"
 
 /// Canonical RFC 9457 media type for `arbor` API errors.
 pub const PROBLEM_JSON_CONTENT_TYPE: String = "application/problem+json; charset=utf-8"
@@ -269,10 +269,18 @@ def ArborError {
 
 def ArborError: ToString {
 	pub fun ToString(self) -> String {
+		let kindStr = self.kind.ToString()
+		let sb = StringBuilder.WithCapacity(16 + kindStr.Len() + self.code.Len() + self.message.Len())
+		sb.Append("arbor ")
+		sb.Append(kindStr)
 		if self.code.Len() > 0 {
-			return "arbor " + self.kind.ToString() + " [" + self.code + "]: " + self.message
+			sb.Append(" [")
+			sb.Append(self.code)
+			sb.AppendByte(b']')
 		}
-		"arbor " + self.kind.ToString() + ": " + self.message
+		sb.Append(": ")
+		sb.Append(self.message)
+		sb.Build()
 	}
 }
 

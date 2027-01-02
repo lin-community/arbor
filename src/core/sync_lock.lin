@@ -1,22 +1,101 @@
 //! Internal cross-target synchronization, hex encoding, constant-time compare, and zeroization helpers.
 
+import core.atomic
+
 @When(BuildTarget.HAS_THREADS) {
+	internal struct ArborLockState {
+		waiters: List[Channel[Unit]]
+		waitHead: I64
+	}
+
 	internal struct ArborLock {
-		ch: Channel[Bool]
+		// 0 = unlocked, 1 = locked (uncontended), 2 = locked with waiters.
+		state: ^atomic.I64
+		mu: Mutex[ArborLockState]
 	}
 
 	internal fun NewArborLock() -> ArborLock {
-		let ch = Channel[Bool].New(1)
-		_ = ch.TrySend(true)
-		ArborLock{ ch: ch }
+		ArborLock{
+			state: box atomic.I64.New(0)
+			mu: Mutex[ArborLockState].New(ArborLockState{ waiters: []; waitHead: 0 })
+		}
 	}
 
+	@Inline
 	internal fun LockArbor(lock: ArborLock) {
-		_ = <-lock.ch
+		if (*lock.state).CompareExchange(0, 1) {
+			return
+		}
+		LockArborSlow(lock)
 	}
 
+	@Cold
+	internal fun LockArborSlow(lock: ArborLock) {
+		let waitCh: ?Channel[Unit] = lock.mu.With { st =>
+			for true {
+				let cur = (*lock.state).Load()
+				if cur == 0 {
+					let next = if (*st).waitHead < (*st).waiters.Len() {
+						2
+					} else {
+						1
+					}
+					if (*lock.state).CompareExchange(0, next) {
+						return .None
+					}
+					continue
+				}
+				if cur == 1 {
+					if !(*lock.state).CompareExchange(1, 2) {
+						continue
+					}
+				}
+				let ch = Channel[Unit].New(1)
+				(*st).waiters.Push(ch)
+				return .Some(ch)
+			}
+			.None
+		}
+		if let .Some(ch) = waitCh {
+			_ = <-ch
+		}
+	}
+
+	@Inline
 	internal fun UnlockArbor(lock: ArborLock) {
-		_ = lock.ch.TrySend(true)
+		if (*lock.state).CompareExchange(1, 0) {
+			return
+		}
+		UnlockArborSlow(lock)
+	}
+
+	@Cold
+	internal fun UnlockArborSlow(lock: ArborLock) {
+		lock.mu.With { st =>
+			if (*st).waitHead < (*st).waiters.Len() {
+				let ch = (*st).waiters[(*st).waitHead]
+				(*st).waitHead += 1
+				if (*st).waitHead == (*st).waiters.Len() {
+					(*st).waiters.Clear()
+					(*st).waitHead = 0
+					(*lock.state).Store(1)
+				} else if (*st).waitHead >= 32 && (*st).waitHead * 2 >= (*st).waiters.Len() {
+					let rem = (*st).waiters.Len() - (*st).waitHead
+					var i: I64 = 0
+					for i < rem {
+						(*st).waiters.Set(i, (*st).waiters[(*st).waitHead + i])
+						i += 1
+					}
+					for (*st).waiters.Len() > rem {
+						_ = (*st).waiters.Pop()
+					}
+					(*st).waitHead = 0
+				}
+				_ = ch.TrySend(.())
+			} else {
+				(*lock.state).Store(0)
+			}
+		}
 	}
 }
 

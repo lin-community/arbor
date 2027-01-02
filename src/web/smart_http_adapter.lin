@@ -313,9 +313,9 @@ def SmartHttpAdapter {
 		var s = srv
 		try s.Start()
 		self.server = .Some(s)
-		let doneCh = Channel[Bool].New(1)
+		let doneCh = Channel[Unit].New(1)
 		match SpawnShutdownSignalWatcher(self.app, drainTimeout, => {
-			_ = doneCh.TrySend(true)
+			_ = doneCh.TrySend(.())
 		}) {
 			.Ok(hook0) => {
 				var hook = hook0

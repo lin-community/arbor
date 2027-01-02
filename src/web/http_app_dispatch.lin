@@ -4,6 +4,15 @@ import arbor.core as tcore
 import prometheus
 import std.strings
 
+fun LifecycleStatusJson(lc: LifecycleState) -> String {
+	match lc {
+		.Ready => #"{"status":"ready"}"#
+		.Starting => #"{"status":"starting"}"#
+		.Draining => #"{"status":"draining"}"#
+		.Stopped => #"{"status":"stopped"}"#
+	}
+}
+
 def ArborApp {
 	internal fun DispatchFast(
 		self,
@@ -132,7 +141,7 @@ def ArborApp {
 					status: 503
 					contentType: "application/json; charset=utf-8"
 					headers: DefaultSecurityHeaders("", prodMode)
-					body: #"{"status":""# + lc.ToString() + "\"}"
+					body: LifecycleStatusJson(lc)
 				}
 			}
 			if path == "/metrics" {
@@ -396,7 +405,7 @@ def ArborApp {
 	}
 }
 
-internal const HEALTHZ_JSON: String = #"{"status":"ok","version":"0.4.4"}"#
+internal const HEALTHZ_JSON: String = #"{"status":"ok","version":"0.4.6"}"#
 
 internal fun JsonOkResponse(body: String) -> ArborResponse {
 	ArborResponse{

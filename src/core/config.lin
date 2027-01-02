@@ -426,16 +426,32 @@ def ArborConfig {
 
 	/// Returns a secret-redacted diagnostic summary safe for structured startup logs.
 	pub fun RedactedSummary(self) -> String {
-		let secretStatus = if self.jwtSecret.Len() > 0 {
+		let sb = StringBuilder.WithCapacity(128 + self.appName.Len() + self.host.Len())
+		sb.Append("app=")
+		sb.Append(self.appName)
+		sb.Append(" env=")
+		sb.Append(self.env.ToString())
+		sb.Append(" addr=")
+		sb.Append(self.host)
+		sb.AppendByte(b':')
+		sb.AppendI64(self.port)
+		sb.Append(" ui=")
+		sb.Append(self.uiMode.ToString())
+		sb.Append(" crypto=")
+		sb.Append(self.cryptoProfile.ToString())
+		sb.Append(" db=")
+		sb.Append(self.dbDriver.ToString())
+		sb.Append(" pool=")
+		sb.AppendI64(self.dbMaxOpen)
+		sb.AppendByte(b'/')
+		sb.AppendI64(self.dbMaxIdle)
+		sb.Append(" jwt_secret=")
+		sb.Append(if self.jwtSecret.Len() > 0 {
 			"[REDACTED]"
 		} else {
 			"[UNSET]"
-		}
-		"app=" + self.appName + " env=" + self.env.ToString() + " addr=" + self.host + ":" +
-			self.port.ToString() + " ui=" + self.uiMode.ToString() + " crypto=" +
-			self.cryptoProfile.ToString() + " db=" + self.dbDriver.ToString() + " pool=" +
-			self.dbMaxOpen.ToString() + "/" + self.dbMaxIdle.ToString() + " jwt_secret=" +
-			secretStatus
+		})
+		sb.Build()
 	}
 }
 

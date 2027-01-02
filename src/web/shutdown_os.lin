@@ -16,7 +16,7 @@ import arbor.core as tcore
 /// background watcher task exits cleanly and default OS signal handlers are restored.
 pub struct ShutdownHook {
 	sub: os.SignalSubscription
-	doneCh: Channel[Bool]
+	doneCh: Channel[Unit]
 	triggered: ^atomic.Bool
 	closed: ^atomic.Bool
 }
@@ -35,7 +35,7 @@ def ShutdownHook: Close {
 			return
 		}
 		self.sub.Close()
-		_ = self.doneCh.TrySend(true)
+		_ = self.doneCh.TrySend(.())
 	}
 }
 
@@ -50,7 +50,7 @@ pub fun SpawnShutdownSignalWatcher(
 		.Ok(s) => s
 		.Err(e) => return .Err(tcore.ArborError.Internal("SIGNAL_WATCH_FAILED", e.ToString()))
 	}
-	let doneCh = Channel[Bool].New(1)
+	let doneCh = Channel[Unit].New(1)
 	let triggered = box atomic.Bool.New(false)
 	let closed = box atomic.Bool.New(false)
 	let sigCh = sub.ch
